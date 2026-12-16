@@ -1,6 +1,6 @@
 {
   "name": "ez-summary",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Generate HTML and PDF summaries from Playwright test results",
   "type": "module",
   "main": "./index.mjs",
