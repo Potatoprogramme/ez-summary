@@ -7,16 +7,18 @@ import {
   aggregateReports,
   buildReport,
   exportReportPdf,
+  inferAppName,
   renderReport,
 } from "./build-report.mjs";
 
-function makeReport(environment, tests) {
+function makeReport(environment, tests, extra = {}) {
   return {
     format: "playwright-run-v1",
     environment,
     appVersion: "1.2.3",
     generatedAt: "2026-12-16T00:00:00.000Z",
     tests,
+    ...extra,
   };
 }
 
@@ -82,6 +84,91 @@ test("compares environment results and escapes report content", () => {
   assert.doesNotMatch(html, /<script>alert/);
   assert.match(html, /Review/);
   assert.match(html, /Canary/);
+});
+
+test("groups test results by app folder and applies explicit display names", () => {
+  const environments = aggregateReports([
+    makeReport("Review", [
+      makeCase("portal::login", "passed", "chromium", {
+        file: "tests/customer-portal/auth/login.spec.ts",
+        module: "Auth",
+      }),
+      makeCase("portal::login", "passed", "firefox", {
+        file: "tests/customer-portal/auth/login.spec.ts",
+        module: "Auth",
+      }),
+      makeCase("admin::users", "failed", "chromium", {
+        file: "tests/admin-console/users/list.spec.ts",
+        module: "Users",
+      }),
+    ]),
+  ]);
+  const [environment] = environments;
+
+  assert.deepEqual(
+    environment.apps.map(({ name, summary }) => [name, summary.total]),
+    [
+      ["Admin Console", 1],
+      ["Customer Portal", 1],
+    ].sort(([left], [right]) => left.localeCompare(right))
+  );
+  assert.equal(inferAppName("tests/customer-portal/auth/login.spec.ts"), "Customer Portal");
+  assert.equal(
+    inferAppName("tests/customer-portal/auth/login.spec.ts", {
+      "customer-portal": "Customer Web",
+    }),
+    "Customer Web"
+  );
+  assert.equal(inferAppName("tests/setup/global.setup.ts"), "Other");
+  const html = renderReport(environments);
+  assert.match(html, /Results by App/);
+  assert.match(html, /Customer Portal/);
+  assert.match(html, /Admin Console/);
+});
+
+test("compares archived runs for the same app and includes history in report", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-"));
+  const previousPath = path.join(directory, "previous.json");
+  const currentPath = path.join(directory, "current.json");
+  const outputPath = path.join(directory, "summary.html");
+  const file = "tests/customer-portal/login.spec.ts";
+  const previous = makeReport(
+    "Review",
+    [makeCase("login::valid", "failed", "chromium", {
+      file,
+      module: "Authentication",
+      title: "Valid login",
+    })],
+    { generatedAt: "2026-12-15T12:00:00.000Z", runId: "previous" }
+  );
+  const current = makeReport(
+    "Review",
+    [makeCase("login::valid", "passed", "chromium", {
+      file,
+      module: "Authentication",
+      title: "Valid login",
+    })],
+    { generatedAt: "2026-12-16T12:00:00.000Z", runId: "current" }
+  );
+
+  try {
+    await writeFile(previousPath, JSON.stringify(previous));
+    await writeFile(currentPath, JSON.stringify(current));
+    await buildReport([currentPath], outputPath, {
+      historyInputFiles: [previousPath],
+    });
+
+    const html = await readFile(outputPath, "utf8");
+    assert.match(html, /Test Run History/);
+    assert.match(html, /2026-12-15T12:00:00.000Z/);
+    assert.match(html, /2026-12-16T12:00:00.000Z/);
+    assert.match(html, /Customer Portal/);
+    assert.match(html, /Changed scenarios/);
+    assert.match(html, /failed/);
+    assert.match(html, /passed/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("builds an HTML file from a run-results JSON file", async () => {

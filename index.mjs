@@ -3,6 +3,7 @@ export {
   buildLatestReport,
   buildReport,
   exportReportPdf,
+  inferAppName,
   renderReport,
   runCli,
 } from "./scripts/reporting/build-report.mjs";

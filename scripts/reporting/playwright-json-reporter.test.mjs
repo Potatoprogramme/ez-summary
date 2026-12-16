@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,6 +9,7 @@ test("writes normalized test results with environment and module metadata", asyn
   const directory = await mkdtemp(path.join(os.tmpdir(), "pw-reporter-"));
   const outputFile = path.join(directory, "review.json");
   const summaryOutputFile = path.join(directory, "summary.html");
+  const historyDirectory = path.join(directory, "history");
   const previousTestEnv = process.env.TEST_ENV;
   const previousBaseUrl = process.env.BASE_URL;
   delete process.env.TEST_ENV;
@@ -37,26 +38,47 @@ test("writes normalized test results with environment and module metadata", asyn
     results: [{ duration: 125, errors: [] }],
     outcome: () => "expected",
   };
+  const setupTest = {
+    ...testCase,
+    location: { file: "/repo/tests/setup/global.setup.ts" },
+    title: "Global setup",
+  };
   const reporter = new PlaywrightJsonReporter({
     outputFile,
     summaryOutputFile,
+    historyDirectory,
+    appNames: { workroom: "Customer App" },
   });
 
   try {
-    reporter.onBegin({ rootDir: "/repo" }, { allTests: () => [testCase] });
+    reporter.onBegin(
+      { rootDir: "/repo" },
+      { allTests: () => [testCase, setupTest] }
+    );
     await reporter.onEnd({ status: "passed" });
 
     const report = JSON.parse(await readFile(outputFile, "utf8"));
     const summary = await readFile(summaryOutputFile, "utf8");
     assert.equal(report.environment, "Review");
+    assert.ok(report.runId);
     assert.equal(report.runStatus, "passed");
-    assert.equal(report.tests[0].module, "Workroom / Branches");
+    assert.equal(report.tests[0].app, "Customer App");
+    assert.equal(report.tests[0].module, "Branches");
     assert.equal(report.tests[0].caseId, "tests/workroom/branches/branches.spec.ts::Positive > Search branches");
     assert.equal(report.tests[0].status, "passed");
     assert.equal(report.tests[0].durationMs, 125);
+    assert.equal(report.tests.length, 1);
     assert.match(summary, /Test Execution Report/);
     assert.match(summary, /Review/);
+    assert.match(summary, /Customer App/);
+    assert.match(summary, /Test Run History/);
     assert.match(summary, /0\.13s/);
+    const archivedFiles = await readdir(historyDirectory);
+    assert.equal(archivedFiles.length, 1);
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(historyDirectory, archivedFiles[0]), "utf8")),
+      report
+    );
   } finally {
     if (previousTestEnv === undefined) {
       delete process.env.TEST_ENV;

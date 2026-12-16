@@ -2,10 +2,12 @@
 import { readFile, readdir, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
 
 const DEFAULT_INPUT_DIRECTORY = "test-results";
 const DEFAULT_OUTPUT_FILE = "test-results/summary.html";
+const DEFAULT_HISTORY_DIRECTORY = path.join(DEFAULT_INPUT_DIRECTORY, "history");
 
 function escapeHtml(value) {
   return String(value)
@@ -41,6 +43,20 @@ function validateReport(report, filePath) {
 function getPdfOutputPath(htmlOutputPath) {
   const parsedPath = path.parse(htmlOutputPath);
   return path.join(parsedPath.dir, `${parsedPath.name}.pdf`);
+}
+
+export function inferAppName(filePath, appNames = {}) {
+  const parts = filePath.replaceAll("\\", "/").split("/");
+  const testsIndex = parts.indexOf("tests");
+  const folderName = testsIndex === -1 ? undefined : parts[testsIndex + 1];
+  if (!folderName || ["setup", "teardown"].includes(folderName.toLowerCase())) {
+    return "Other";
+  }
+  return appNames[folderName] || folderName
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .join(" ");
 }
 
 export async function exportReportPdf(htmlFilePath, pdfFilePath) {
@@ -126,6 +142,7 @@ export function aggregateReports(reports) {
           caseId: result.caseId,
           title: result.title,
           suite: result.suite ?? [],
+          app: result.app || inferAppName(result.file || ""),
           module: result.module,
           file: result.file,
           executions: [],
@@ -184,6 +201,28 @@ export function aggregateReports(reports) {
       runStatuses: [...environment.runStatuses].sort(),
       cases,
       summary: summarizeCases(cases),
+      apps: [...new Set(cases.map((testCase) => testCase.app))]
+        .sort((a, b) => a.localeCompare(b))
+        .map((name) => {
+          const appCases = cases.filter((testCase) => testCase.app === name);
+          return {
+            name,
+            cases: appCases,
+            summary: summarizeCases(appCases),
+            modules: [...new Set(appCases.map((testCase) => testCase.module))]
+              .sort((a, b) => a.localeCompare(b))
+              .map((moduleName) => {
+                const moduleCases = appCases.filter(
+                  (testCase) => testCase.module === moduleName
+                );
+                return {
+                  name: moduleName,
+                  cases: moduleCases,
+                  summary: summarizeCases(moduleCases),
+                };
+              }),
+          };
+        }),
       modules: [...modules.entries()]
         .map(([name, moduleCases]) => ({
           name,
@@ -236,17 +275,54 @@ function renderSummaryTable(environments) {
     </div>`;
 }
 
+function renderAppSummaryTable(environments) {
+  const rows = environments
+    .flatMap((environment) =>
+      environment.apps.map(
+        (app) => `
+        <tr>
+          <th>${escapeHtml(environment.name)}</th>
+          <th>${escapeHtml(app.name)}</th>
+          <td>${app.summary.total}</td>
+          <td class="passed">${app.summary.passed}</td>
+          <td class="failed">${app.summary.failed}</td>
+          <td class="skipped">${app.summary.skipped}</td>
+          <td>${app.summary.flaky}</td>
+          <td>${percentage(app.summary.passRate)}</td>
+        </tr>`
+      )
+    )
+    .join("");
+
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Environment</th><th>App</th><th>Scenarios</th><th>Passed</th>
+          <th>Failed</th><th>Skipped</th><th>Flaky</th><th>Pass rate</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
 function renderModuleTable(environments) {
-  const moduleNames = [
-    ...new Set(environments.flatMap((environment) => environment.modules.map((item) => item.name))),
+  const appModules = [
+    ...new Set(
+      environments.flatMap((environment) =>
+        environment.apps.flatMap((app) =>
+          app.modules.map((module) => `${app.name}\u0000${module.name}`)
+        )
+      )
+    ),
   ].sort((a, b) => a.localeCompare(b));
-  const rows = moduleNames
-    .map((moduleName) => {
+  const rows = appModules
+    .map((appModule) => {
+      const [appName, moduleName] = appModule.split("\u0000");
       const cells = environments
         .map((environment) => {
-          const module = environment.modules.find(
-            (item) => item.name === moduleName
-          );
+          const app = environment.apps.find((item) => item.name === appName);
+          const module = app?.modules.find((item) => item.name === moduleName);
           if (!module) {
             return "<td>—</td>";
           }
@@ -254,19 +330,150 @@ function renderModuleTable(environments) {
           return `<td>${module.summary.total} <span class="muted">(${passed} / ${failed} / ${skipped})</span></td>`;
         })
         .join("");
-      return `<tr><th>${escapeHtml(moduleName)}</th>${cells}</tr>`;
+      return `<tr><th>${escapeHtml(appName)} / ${escapeHtml(moduleName)}</th>${cells}</tr>`;
     })
     .join("");
 
   return `
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Module</th>${environments
+        <thead><tr><th>App / Module</th>${environments
           .map((environment) => `<th>${escapeHtml(environment.name)} cases (P / F / S)</th>`)
           .join("")}</tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>`;
+}
+
+function buildRunHistory(reports) {
+  const runs = new Map();
+  for (const report of reports) {
+    const apps = new Map();
+    for (const result of report.tests) {
+      const appName = result.app || inferAppName(result.file || "");
+      let cases = apps.get(appName);
+      if (!cases) {
+        cases = new Map();
+        apps.set(appName, cases);
+      }
+
+      const existing = cases.get(result.caseId);
+      const executions = existing?.executions ?? [];
+      executions.push(result);
+      const statuses = executions.map((execution) => execution.status);
+      cases.set(result.caseId, {
+        caseId: result.caseId,
+        title: result.title,
+        module: result.module,
+        status: statuses.includes("failed")
+          ? "failed"
+          : statuses.includes("passed")
+            ? "passed"
+            : "skipped",
+        executions,
+      });
+    }
+
+    for (const [app, cases] of apps) {
+      const key = `${report.environment}\u0000${app}`;
+      const historyRuns = runs.get(key) ?? [];
+      const caseList = [...cases.values()];
+      historyRuns.push({
+        environment: report.environment,
+        app,
+        generatedAt: report.generatedAt || "Unknown",
+        cases: caseList,
+        summary: summarizeCases(caseList),
+      });
+      runs.set(key, historyRuns);
+    }
+  }
+
+  return [...runs.values()]
+    .flatMap((historyRuns) => {
+      historyRuns.sort((a, b) => a.generatedAt.localeCompare(b.generatedAt));
+      return historyRuns.map((current, index) => {
+        const previous = historyRuns[index - 1];
+        const previousCases = new Map(
+          (previous?.cases ?? []).map((testCase) => [
+            testCase.caseId,
+            testCase,
+          ])
+        );
+        const currentCases = new Map(
+          current.cases.map((testCase) => [testCase.caseId, testCase])
+        );
+        const changedCases = [
+          ...new Set([...previousCases.keys(), ...currentCases.keys()]),
+        ]
+          .map((caseId) => ({
+            previous: previousCases.get(caseId),
+            current: currentCases.get(caseId),
+          }))
+          .filter(({ previous: oldCase, current: newCase }) =>
+            oldCase && newCase
+              ? oldCase.status !== newCase.status
+              : Boolean(oldCase || newCase)
+          );
+        return { ...current, previous, changedCases };
+      });
+    })
+    .sort(
+      (a, b) =>
+        a.environment.localeCompare(b.environment) ||
+        a.app.localeCompare(b.app) ||
+        a.generatedAt.localeCompare(b.generatedAt)
+    );
+}
+
+function renderRunHistory(history) {
+  if (history.length === 0) {
+    return `<p class="muted">No archived test runs yet. History is recorded automatically after each Playwright run.</p>`;
+  }
+
+  const rows = history
+    .map(
+      (run) => `
+        <tr>
+          <th>${escapeHtml(run.environment)}</th>
+          <th>${escapeHtml(run.app)}</th>
+          <td>${escapeHtml(run.generatedAt)}</td>
+          <td>${run.summary.passed} / ${run.summary.failed} / ${run.summary.skipped}</td>
+          <td>${run.previous ? escapeHtml(run.previous.generatedAt) : "First archived run"}</td>
+          <td>${run.previous ? run.changedCases.length : "—"}</td>
+        </tr>`
+    )
+    .join("");
+  const changes = history
+    .flatMap((run) =>
+      run.changedCases.map(({ previous, current }) => {
+        const testCase = current ?? previous;
+        return `
+          <tr>
+            <td>${escapeHtml(run.environment)}</td>
+            <td>${escapeHtml(run.app)}</td>
+            <td>${escapeHtml(testCase.module)}</td>
+            <td>${escapeHtml(testCase.title)}</td>
+            <td>${previous ? statusBadge(previous.status) : "Not present"}</td>
+            <td>${current ? statusBadge(current.status) : "Not present"}</td>
+          </tr>`;
+      })
+    )
+    .join("");
+
+  return `
+    <p class="muted">Run history and changes are grouped by environment and app. Scenarios executed across browser projects are combined; a failed execution makes the scenario fail.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Environment</th><th>App</th><th>Run</th><th>Passed / Failed / Skipped</th><th>Previous run</th><th>Changed scenarios</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    ${
+      changes
+        ? `<h3>Scenario changes from previous runs</h3><div class="table-wrap"><table><thead><tr><th>Environment</th><th>App</th><th>Module</th><th>Scenario</th><th>Previous</th><th>Current</th></tr></thead><tbody>${changes}</tbody></table></div>`
+        : `<p>No scenario outcome changes between archived runs.</p>`
+    }`;
 }
 
 function renderEnvironmentTable(environments) {
@@ -317,6 +524,7 @@ function renderDifferences(environments) {
 
       rows.push(`
         <tr>
+          <td>${escapeHtml(baselineCase?.app ?? comparisonCase.app)}</td>
           <td>${escapeHtml(baselineCase?.module ?? comparisonCase.module)}</td>
           <td>${escapeHtml(baselineCase?.title ?? comparisonCase.title)}</td>
           <td>${baselineCase ? statusBadge(baselineCase.status) : "Not present"}</td>
@@ -327,7 +535,7 @@ function renderDifferences(environments) {
   }
 
   return rows.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Module</th><th>Scenario</th><th>${escapeHtml(
+    ? `<div class="table-wrap"><table><thead><tr><th>App</th><th>Module</th><th>Scenario</th><th>${escapeHtml(
         baseline.name
       )}</th><th>Compared environment</th><th>Result</th></tr></thead><tbody>${rows.join(
         ""
@@ -336,14 +544,16 @@ function renderDifferences(environments) {
 }
 
 function renderCaseDetails(environment) {
-  const rows = environment.cases
-    .slice()
-    .sort(
-      (a, b) =>
-        a.module.localeCompare(b.module) || a.title.localeCompare(b.title)
-    )
-    .map(
-      (testCase) => `
+  return environment.apps
+    .map((app) => {
+      const rows = app.cases
+        .slice()
+        .sort(
+          (a, b) =>
+            a.module.localeCompare(b.module) || a.title.localeCompare(b.title)
+        )
+        .map(
+          (testCase) => `
         <tr>
           <td>${escapeHtml(testCase.module)}</td>
           <td>${escapeHtml(testCase.title)}${testCase.flaky ? ' <span class="badge flaky">flaky retry</span>' : ""}</td>
@@ -352,20 +562,21 @@ function renderCaseDetails(environment) {
           <td>${(testCase.durationMs / 1000).toFixed(2)}s</td>
           <td>${testCase.errors.map(escapeHtml).join("<br>") || "—"}</td>
         </tr>`
-    )
-    .join("");
-
-  return `
-    <h3>${escapeHtml(environment.name)}</h3>
+        )
+        .join("");
+      return `
+    <h3>${escapeHtml(environment.name)} — ${escapeHtml(app.name)}</h3>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Module</th><th>Scenario</th><th>Result</th><th>Project(s)</th><th>Duration</th><th>Failure details</th></tr></thead>
+        <thead><tr><th>Module</th><th>Scenario</th><th>Result</th><th>Browser project(s)</th><th>Duration</th><th>Failure details</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>`;
+    })
+    .join("");
 }
 
-export function renderReport(environments) {
+export function renderReport(environments, history = []) {
   const generatedAt = new Date().toISOString();
 
   return `<!doctype html>
@@ -407,7 +618,7 @@ export function renderReport(environments) {
 <body>
 <main>
   <h1>Test Execution Report</h1>
-  <p class="subtle">Generated ${escapeHtml(generatedAt)} · Results are grouped by environment and scenario.</p>
+  <p class="subtle">Generated ${escapeHtml(generatedAt)} · Results are grouped by environment, app, and scenario.</p>
 
   <section class="panel">
     <h2>1. Executive Summary</h2>
@@ -417,24 +628,34 @@ export function renderReport(environments) {
   </section>
 
   <section class="panel" style="margin-top:20px">
-    <h2>2. Scope and Environment</h2>
+    <h2>2. Results by App</h2>
+    ${renderAppSummaryTable(environments)}
+  </section>
+
+  <section class="panel" style="margin-top:20px">
+    <h2>3. Scope and Environment</h2>
     ${renderEnvironmentTable(environments)}
   </section>
 
   <section class="panel" style="margin-top:20px">
-    <h2>3. Results by Module</h2>
+    <h2>4. Results by App and Module</h2>
     <p class="muted">P = passed, F = failed, S = skipped. Rows are counted by unique scenario.</p>
     ${renderModuleTable(environments)}
   </section>
 
   <section class="panel" style="margin-top:20px">
-    <h2>4. Differences Between Environments</h2>
+    <h2>5. Differences Between Environments</h2>
     ${renderDifferences(environments)}
   </section>
 
   <section class="panel" style="margin-top:20px">
-    <h2>5. Scenario Results</h2>
+    <h2>6. Scenario Results</h2>
     ${environments.map(renderCaseDetails).join("")}
+  </section>
+
+  <section class="panel" style="margin-top:20px">
+    <h2>7. Test Run History</h2>
+    ${renderRunHistory(history)}
   </section>
 
   <p class="notice">This version reports only scenarios discovered by Playwright in the supplied runs. Planned-but-unrun cases and N/A classifications require a separate test-case inventory; they are not inferred from skipped or missing tests.</p>
@@ -458,6 +679,60 @@ async function findDefaultInputs(directory) {
     .filter((file) => /^report-.+\.json$/i.test(file))
     .sort()
     .map((file) => path.join(directory, file));
+}
+
+async function findHistoryInputs(directory) {
+  let files;
+  try {
+    files = await readdir(directory);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
+
+  return files
+    .filter((file) => /^run-.+\.json$/i.test(file))
+    .sort()
+    .map((file) => path.join(directory, file));
+}
+
+async function readReports(filePaths) {
+  return Promise.all(
+    filePaths.map(async (filePath) => {
+      const absolutePath = path.resolve(filePath);
+      let report;
+      try {
+        report = JSON.parse(await readFile(absolutePath, "utf8"));
+      } catch (error) {
+        throw new Error(
+          `Could not read report file ${absolutePath}: ${error.message}`
+        );
+      }
+      validateReport(report, absolutePath);
+      return report;
+    })
+  );
+}
+
+function uniqueHistoryReports(reports) {
+  const seen = new Set();
+  return reports.filter((report) => {
+    const key = report.runId
+      ? `${report.environment}\u0000${report.runId}`
+      : report.generatedAt
+        ? `${report.environment}\u0000${report.generatedAt}`
+        : undefined;
+    if (!key) {
+      return true;
+    }
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 }
 
 async function parseArguments(args) {
@@ -488,28 +763,30 @@ async function parseArguments(args) {
   };
 }
 
-export async function buildReport(inputFiles, outputFile = DEFAULT_OUTPUT_FILE) {
+export async function buildReport(
+  inputFiles,
+  outputFile = DEFAULT_OUTPUT_FILE,
+  { historyInputFiles = [] } = {}
+) {
   if (inputFiles.length === 0) {
     throw new Error(
       "No report input files found. Run tests first or provide JSON files explicitly."
     );
   }
 
-  const reports = await Promise.all(
-    inputFiles.map(async (filePath) => {
-      const absolutePath = path.resolve(filePath);
-      let report;
-      try {
-        report = JSON.parse(await readFile(absolutePath, "utf8"));
-      } catch (error) {
-        throw new Error(`Could not read report file ${absolutePath}: ${error.message}`);
-      }
-      validateReport(report, absolutePath);
-      return report;
-    })
-  );
+  const [reports, historicalReports] = await Promise.all([
+    readReports(inputFiles),
+    readReports(
+      uniquePaths([
+        ...(await findHistoryInputs(DEFAULT_HISTORY_DIRECTORY)),
+        ...historyInputFiles,
+        ...inputFiles,
+      ])
+    ),
+  ]);
+  const history = buildRunHistory(uniqueHistoryReports(historicalReports));
   const environments = aggregateReports(reports);
-  const html = renderReport(environments);
+  const html = renderReport(environments, history);
   const absoluteOutputPath = path.resolve(outputFile);
 
   await mkdir(path.dirname(absoluteOutputPath), { recursive: true });
@@ -518,19 +795,23 @@ export async function buildReport(inputFiles, outputFile = DEFAULT_OUTPUT_FILE) 
   return absoluteOutputPath;
 }
 
+function uniquePaths(filePaths) {
+  return [...new Set(filePaths.map((filePath) => path.resolve(filePath)))];
+}
+
 export async function buildLatestReport({
   outputFile = DEFAULT_OUTPUT_FILE,
   additionalInputFiles = [],
+  historyInputFiles = [],
 } = {}) {
   const defaultInputs = await findDefaultInputs(DEFAULT_INPUT_DIRECTORY);
   const inputFiles = [
-    ...new Set(
-      [...defaultInputs, ...additionalInputFiles].map((filePath) =>
-        path.resolve(filePath)
-      )
-    ),
+    ...uniquePaths([...defaultInputs, ...additionalInputFiles]),
   ];
-  return buildReport(inputFiles, outputFile);
+  const archivedInputs = await findHistoryInputs(DEFAULT_HISTORY_DIRECTORY);
+  return buildReport(inputFiles, outputFile, {
+    historyInputFiles: [...archivedInputs, ...historyInputFiles],
+  });
 }
 
 export async function runCli(args = process.argv.slice(2)) {

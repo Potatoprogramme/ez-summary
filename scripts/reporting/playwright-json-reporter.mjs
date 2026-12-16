@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { buildLatestReport } from "./build-report.mjs";
+import { randomUUID } from "node:crypto";
+import { buildLatestReport, inferAppName } from "./build-report.mjs";
 
 const ENVIRONMENT_LABELS = [
   ["review", "Review"],
@@ -49,7 +50,7 @@ function getModule(relativeFile) {
   const moduleParts =
     testsIndex === -1
       ? parts.slice(0, -1)
-      : parts.slice(testsIndex + 1, -1);
+      : parts.slice(testsIndex + 2, -1);
 
   if (moduleParts.length === 0) {
     return "Other";
@@ -104,6 +105,10 @@ export default class PlaywrightJsonReporter {
     this.summaryOutputFile = path.resolve(
       options.summaryOutputFile || path.join("test-results", "summary.html")
     );
+    this.historyDirectory = path.resolve(
+      options.historyDirectory || path.join("test-results", "history")
+    );
+    this.appNames = options.appNames || {};
     this.rootDir = process.cwd();
     this.suite = undefined;
   }
@@ -125,11 +130,21 @@ export default class PlaywrightJsonReporter {
 
       const tests = this.suite
         .allTests()
-        .filter(
-          (test) =>
+        .filter((test) => {
+          const relativeFile = path
+            .relative(this.rootDir, test.location.file)
+            .replaceAll("\\", "/");
+          const parts = relativeFile.split("/");
+          const testsIndex = parts.indexOf("tests");
+          const appFolder = parts[testsIndex + 1]?.toLowerCase();
+          return (
             test.results.length > 0 &&
-            !["setup", "teardown"].includes(test.parent.project()?.name)
-        )
+            !["setup", "teardown"].includes(
+              test.parent.project()?.name?.toLowerCase()
+            ) &&
+            !["setup", "teardown"].includes(appFolder)
+          );
+        })
         .map((test) => {
           const relativeFile = path
             .relative(this.rootDir, test.location.file)
@@ -147,6 +162,7 @@ export default class PlaywrightJsonReporter {
             caseId: `${relativeFile}::${titles.join(" > ")}`,
             title: test.title,
             suite: titles.slice(0, -1),
+            app: inferAppName(relativeFile, this.appNames),
             module: getModule(relativeFile),
             file: relativeFile,
             project: test.parent.project()?.name ?? "default",
@@ -162,6 +178,7 @@ export default class PlaywrightJsonReporter {
 
       const report = {
         format: "playwright-run-v1",
+        runId: randomUUID(),
         environment: this.environment,
         appVersion: this.appVersion,
         generatedAt: new Date().toISOString(),
@@ -170,10 +187,22 @@ export default class PlaywrightJsonReporter {
       };
 
       await mkdir(path.dirname(this.outputFile), { recursive: true });
-      await writeFile(this.outputFile, `${JSON.stringify(report, null, 2)}\n`);
+      const serializedReport = `${JSON.stringify(report, null, 2)}\n`;
+      await writeFile(this.outputFile, serializedReport);
+      await mkdir(this.historyDirectory, { recursive: true });
+      const archiveFile = `run-${safeName(this.environment) || "local"}-${report.generatedAt.replaceAll(
+        /[:.]/g,
+        "-"
+      )}-${report.runId.slice(0, 8)}.json`;
+      await writeFile(
+        path.join(this.historyDirectory, archiveFile),
+        serializedReport,
+        { flag: "wx" }
+      );
       await buildLatestReport({
         outputFile: this.summaryOutputFile,
         additionalInputFiles: [this.outputFile],
+        historyInputFiles: [path.join(this.historyDirectory, archiveFile)],
       });
     } catch (error) {
       console.error(`Could not write Playwright report: ${error.message}`);
