@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { buildLatestReport, inferAppName } from "./build-report.mjs";
@@ -91,6 +91,23 @@ function getStatus(outcome) {
   return "passed";
 }
 
+async function getRootProjectName(rootDir) {
+  let packageJson;
+  try {
+    packageJson = await readFile(path.join(rootDir, "package.json"), "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+    return path.basename(rootDir);
+  }
+
+  const packageName = JSON.parse(packageJson).name;
+  return typeof packageName === "string" && packageName.trim()
+    ? packageName.trim()
+    : path.basename(rootDir);
+}
+
 export default class PlaywrightJsonReporter {
   constructor(options = {}) {
     this.environment = getEnvironment();
@@ -109,6 +126,14 @@ export default class PlaywrightJsonReporter {
       options.historyDirectory || path.join("test-results", "history")
     );
     this.appNames = options.appNames || {};
+    this.multiApp = options.multiApp ?? true;
+    if (typeof this.multiApp !== "boolean") {
+      throw new TypeError("multiApp must be a boolean.");
+    }
+    this.maxHistoryRuns = options.maxHistoryRuns ?? 3;
+    if (!Number.isInteger(this.maxHistoryRuns) || this.maxHistoryRuns < 0) {
+      throw new TypeError("maxHistoryRuns must be a non-negative integer.");
+    }
     this.rootDir = process.cwd();
     this.suite = undefined;
   }
@@ -127,6 +152,9 @@ export default class PlaywrightJsonReporter {
       if (!this.suite) {
         throw new Error("Playwright reporter did not receive the test suite.");
       }
+      const rootProjectName = this.multiApp
+        ? undefined
+        : await getRootProjectName(this.rootDir);
 
       const tests = this.suite
         .allTests()
@@ -162,7 +190,9 @@ export default class PlaywrightJsonReporter {
             caseId: `${relativeFile}::${titles.join(" > ")}`,
             title: test.title,
             suite: titles.slice(0, -1),
-            app: inferAppName(relativeFile, this.appNames),
+            app: this.multiApp
+              ? inferAppName(relativeFile, this.appNames)
+              : rootProjectName,
             module: getModule(relativeFile),
             file: relativeFile,
             project: test.parent.project()?.name ?? "default",
@@ -179,6 +209,8 @@ export default class PlaywrightJsonReporter {
       const report = {
         format: "playwright-run-v1",
         runId: randomUUID(),
+        multiApp: this.multiApp,
+        ...(rootProjectName ? { rootProjectName } : {}),
         environment: this.environment,
         appVersion: this.appVersion,
         generatedAt: new Date().toISOString(),
@@ -202,7 +234,8 @@ export default class PlaywrightJsonReporter {
       await buildLatestReport({
         outputFile: this.summaryOutputFile,
         additionalInputFiles: [this.outputFile],
-        historyInputFiles: [path.join(this.historyDirectory, archiveFile)],
+        historyDirectory: this.historyDirectory,
+        maxHistoryRuns: this.maxHistoryRuns,
       });
     } catch (error) {
       console.error(`Could not write Playwright report: ${error.message}`);

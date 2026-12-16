@@ -8,6 +8,7 @@ import { chromium } from "@playwright/test";
 const DEFAULT_INPUT_DIRECTORY = "test-results";
 const DEFAULT_OUTPUT_FILE = "test-results/summary.html";
 const DEFAULT_HISTORY_DIRECTORY = path.join(DEFAULT_INPUT_DIRECTORY, "history");
+const DEFAULT_MAX_HISTORY_RUNS = 3;
 
 function escapeHtml(value) {
   return String(value)
@@ -115,6 +116,13 @@ function summarizeCases(cases) {
   return summary;
 }
 
+function getReportAppName(report, result) {
+  if (report.multiApp === false) {
+    return result.app || report.rootProjectName || "Project";
+  }
+  return result.app || inferAppName(result.file || "");
+}
+
 export function aggregateReports(reports) {
   const environments = new Map();
 
@@ -142,7 +150,7 @@ export function aggregateReports(reports) {
           caseId: result.caseId,
           title: result.title,
           suite: result.suite ?? [],
-          app: result.app || inferAppName(result.file || ""),
+          app: getReportAppName(report, result),
           module: result.module,
           file: result.file,
           executions: [],
@@ -345,12 +353,12 @@ function renderModuleTable(environments) {
     </div>`;
 }
 
-function buildRunHistory(reports) {
+function buildRunHistory(reports, maxHistoryRuns) {
   const runs = new Map();
   for (const report of reports) {
     const apps = new Map();
     for (const result of report.tests) {
-      const appName = result.app || inferAppName(result.file || "");
+      const appName = getReportAppName(report, result);
       let cases = apps.get(appName);
       if (!cases) {
         cases = new Map();
@@ -392,7 +400,7 @@ function buildRunHistory(reports) {
   return [...runs.values()]
     .flatMap((historyRuns) => {
       historyRuns.sort((a, b) => a.generatedAt.localeCompare(b.generatedAt));
-      return historyRuns.map((current, index) => {
+      const comparisons = historyRuns.map((current, index) => {
         const previous = historyRuns[index - 1];
         const previousCases = new Map(
           (previous?.cases ?? []).map((testCase) => [
@@ -417,6 +425,9 @@ function buildRunHistory(reports) {
           );
         return { ...current, previous, changedCases };
       });
+      return maxHistoryRuns === 0
+        ? []
+        : comparisons.slice(-maxHistoryRuns);
     })
     .sort(
       (a, b) =>
@@ -766,13 +777,17 @@ async function parseArguments(args) {
 export async function buildReport(
   inputFiles,
   outputFile = DEFAULT_OUTPUT_FILE,
-  { historyInputFiles = [] } = {}
+  {
+    historyInputFiles = [],
+    maxHistoryRuns = DEFAULT_MAX_HISTORY_RUNS,
+  } = {}
 ) {
   if (inputFiles.length === 0) {
     throw new Error(
       "No report input files found. Run tests first or provide JSON files explicitly."
     );
   }
+  validateMaxHistoryRuns(maxHistoryRuns);
 
   const [reports, historicalReports] = await Promise.all([
     readReports(inputFiles),
@@ -784,7 +799,10 @@ export async function buildReport(
       ])
     ),
   ]);
-  const history = buildRunHistory(uniqueHistoryReports(historicalReports));
+  const history = buildRunHistory(
+    uniqueHistoryReports(historicalReports),
+    maxHistoryRuns
+  );
   const environments = aggregateReports(reports);
   const html = renderReport(environments, history);
   const absoluteOutputPath = path.resolve(outputFile);
@@ -795,6 +813,12 @@ export async function buildReport(
   return absoluteOutputPath;
 }
 
+function validateMaxHistoryRuns(maxHistoryRuns) {
+  if (!Number.isInteger(maxHistoryRuns) || maxHistoryRuns < 0) {
+    throw new TypeError("maxHistoryRuns must be a non-negative integer.");
+  }
+}
+
 function uniquePaths(filePaths) {
   return [...new Set(filePaths.map((filePath) => path.resolve(filePath)))];
 }
@@ -803,14 +827,17 @@ export async function buildLatestReport({
   outputFile = DEFAULT_OUTPUT_FILE,
   additionalInputFiles = [],
   historyInputFiles = [],
+  historyDirectory = DEFAULT_HISTORY_DIRECTORY,
+  maxHistoryRuns = DEFAULT_MAX_HISTORY_RUNS,
 } = {}) {
   const defaultInputs = await findDefaultInputs(DEFAULT_INPUT_DIRECTORY);
   const inputFiles = [
     ...uniquePaths([...defaultInputs, ...additionalInputFiles]),
   ];
-  const archivedInputs = await findHistoryInputs(DEFAULT_HISTORY_DIRECTORY);
+  const archivedInputs = await findHistoryInputs(historyDirectory);
   return buildReport(inputFiles, outputFile, {
     historyInputFiles: [...archivedInputs, ...historyInputFiles],
+    maxHistoryRuns,
   });
 }
 

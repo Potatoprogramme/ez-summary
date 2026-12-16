@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -31,12 +31,13 @@ test("writes normalized test results with environment and module metadata", asyn
     parent: fileSuite,
     project: projectSuite.project,
   };
+  let outcome = "expected";
   const testCase = {
     parent: describeSuite,
     location: { file: "/repo/tests/workroom/branches/branches.spec.ts" },
     title: "Search branches",
     results: [{ duration: 125, errors: [] }],
-    outcome: () => "expected",
+    outcome: () => outcome,
   };
   const setupTest = {
     ...testCase,
@@ -79,6 +80,17 @@ test("writes normalized test results with environment and module metadata", asyn
       JSON.parse(await readFile(path.join(historyDirectory, archivedFiles[0]), "utf8")),
       report
     );
+
+    outcome = "unexpected";
+    await reporter.onEnd({ status: "failed" });
+    const nextReport = JSON.parse(await readFile(outputFile, "utf8"));
+    const updatedSummary = await readFile(summaryOutputFile, "utf8");
+    const allArchivedFiles = await readdir(historyDirectory);
+    assert.equal(allArchivedFiles.length, 2);
+    assert.notEqual(nextReport.runId, report.runId);
+    assert.match(updatedSummary, /Scenario changes from previous runs/);
+    assert.match(updatedSummary, /passed/);
+    assert.match(updatedSummary, /failed/);
   } finally {
     if (previousTestEnv === undefined) {
       delete process.env.TEST_ENV;
@@ -114,5 +126,51 @@ test("an explicit TEST_ENV overrides the inferred URL label", () => {
     } else {
       process.env.BASE_URL = previousBaseUrl;
     }
+  }
+});
+
+test("groups all results under the package root when multi-app mode is disabled", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "pw-single-app-"));
+  const outputFile = path.join(directory, "report.json");
+  const summaryOutputFile = path.join(directory, "summary.html");
+  const historyDirectory = path.join(directory, "history");
+  await writeFile(
+    path.join(directory, "package.json"),
+    JSON.stringify({ name: "root-project-name" })
+  );
+  const projectSuite = {
+    type: "project",
+    parent: { type: "root" },
+    project: () => ({ name: "chromium" }),
+  };
+  const testCase = {
+    parent: projectSuite,
+    location: {
+      file: path.join(directory, "tests/workroom/branches.spec.ts"),
+    },
+    title: "Search branches",
+    results: [{ duration: 50, errors: [] }],
+    outcome: () => "expected",
+  };
+  const reporter = new PlaywrightJsonReporter({
+    outputFile,
+    summaryOutputFile,
+    historyDirectory,
+    multiApp: false,
+  });
+
+  try {
+    reporter.onBegin(
+      { rootDir: directory },
+      { allTests: () => [testCase] }
+    );
+    await reporter.onEnd({ status: "passed" });
+
+    const report = JSON.parse(await readFile(outputFile, "utf8"));
+    assert.equal(report.multiApp, false);
+    assert.equal(report.rootProjectName, "root-project-name");
+    assert.equal(report.tests[0].app, "root-project-name");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

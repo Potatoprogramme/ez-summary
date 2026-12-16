@@ -36,6 +36,8 @@ export default defineConfig({
     ["ez-summary/reporter", {
       outputFile: "test-results/report-local.json",
       summaryOutputFile: "test-results/summary.html",
+      multiApp: true,
+      maxHistoryRuns: 3,
       appNames: {
         "customer-portal": "Customer Portal",
         "admin-console": "Admin Console"
@@ -46,12 +48,47 @@ export default defineConfig({
 ```
 
 The reporter writes a PDF beside the HTML summary. JSON files named
-`report-*.json` in `test-results/` are combined. Tests under
-`tests/<app-name>/...` are grouped by their first folder after `tests`; names
-are title-cased by default. Use the optional `appNames` map to set friendly
-display names keyed by that folder name. Setup and teardown tests are excluded.
-Set `historyDirectory` in the reporter options to change where archived runs
-are saved; the default is `test-results/history/`.
+`report-*.json` in `test-results/` are combined. Tests are grouped into apps
+using the first folder under `tests/`. For example:
+
+```text
+tests/
+  customer-portal/
+    auth/
+    profile/
+  admin-console/
+    users/
+```
+
+This creates `Customer Portal` and `Admin Console` app groups, each with its
+own modules and scenario results. Folder names are title-cased by default.
+Optionally set `appNames` to map folder names to display names, as shown above.
+Tests directly under `tests/` are grouped as `Other`. Setup and teardown tests
+are excluded.
+
+Each run is archived as a JSON file in `test-results/history/`. Set
+`multiApp: false` to group all tests under one app named from the consuming
+project's `package.json` `name` (falling back to the root folder name). The
+`appNames` map only applies when multi-app support is enabled.
+
+Set `historyDirectory` in the reporter options to change the archive location.
+`maxHistoryRuns` controls how many recent runs per environment/app appear in
+the HTML/PDF history and defaults to `3`. It does not delete older JSON files:
+all runs remain archived and are available for future comparisons.
+
+For a project where the first-level `tests/` folders are modules rather than
+apps, disable multi-app grouping:
+
+```js
+["ez-summary/reporter", {
+  multiApp: false,
+  maxHistoryRuns: 5
+}]
+```
+
+Set `maxHistoryRuns: 0` to omit history from the generated report while keeping
+all archived JSON files.
+
 `TEST_ENV` sets the environment label, `BASE_URL` is used to infer one when it
 is unset, and `APP_VERSION` provides the application version.
 
@@ -69,14 +106,29 @@ is unset, and `APP_VERSION` provides the application version.
    `test-results/history/`, then compares each app's results with its previous
    run in the same environment.
 5. It generates `test-results/summary.html` and a matching
-   `test-results/summary.pdf`. The run history and changed scenario outcomes
-   appear in both the HTML summary and the PDF.
+   `test-results/summary.pdf`. Open either file and scroll to **Test Run
+   History** to see each archived run grouped by environment and app, its
+   passed/failed/skipped counts, and the number of changed scenarios.
+   **Scenario changes from previous runs** lists changed, added, or removed
+   scenarios with their previous and current outcomes. The PDF contains the
+   same history sections as the HTML.
 
 Set `TEST_ENV` (or let the reporter infer the environment from `BASE_URL`) to
 label each run. Run tests for different environments and their JSON files will
-be included in the comparison summary.
-The history archive is local to the project; keep `test-results/history/` if
-you want to retain it between runs or CI jobs.
+be included in the comparison summary. Each app/environment is compared with
+its immediately preceding archived run.
+
+By default, the history table includes the latest three runs per
+environment/app. Change `maxHistoryRuns` to show a different number; this
+limits the report, not the archive. There is no pagination. The detailed
+scenario table shows the current results, while history lists scenario-level
+details only when an outcome changes. With many apps or frequent changes, the
+HTML and PDF can still be long.
+
+All JSON run files are retained in `test-results/history/` (ignored by Git),
+even when they are outside the displayed history window. Persist that directory
+as a CI artifact or cache if you need history across CI jobs; otherwise, each
+fresh CI workspace starts without earlier runs.
 
 ## Use the API or CLI
 

@@ -171,6 +171,55 @@ test("compares archived runs for the same app and includes history in report", a
   }
 });
 
+test("limits displayed history per app while comparing against earlier archives", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-limit-"));
+  const historyInputFiles = [];
+  const timestamps = [
+    "2026-12-10T12:00:00.000Z",
+    "2026-12-11T12:00:00.000Z",
+    "2026-12-12T12:00:00.000Z",
+    "2026-12-13T12:00:00.000Z",
+  ];
+  const file = "tests/portal/auth/login.spec.ts";
+  const reports = timestamps.map((generatedAt, index) =>
+    makeReport(
+      "Review",
+      [
+        makeCase("login::valid", index === 2 ? "failed" : "passed", "chromium", {
+          file,
+          module: "Auth",
+        }),
+      ],
+      { generatedAt, runId: `run-${index}` }
+    )
+  );
+  const currentPath = path.join(directory, "current.json");
+  const outputPath = path.join(directory, "summary.html");
+
+  try {
+    for (const [index, report] of reports.slice(0, -1).entries()) {
+      const historyPath = path.join(directory, `history-${index}.json`);
+      await writeFile(historyPath, JSON.stringify(report));
+      historyInputFiles.push(historyPath);
+    }
+    await writeFile(currentPath, JSON.stringify(reports.at(-1)));
+    await buildReport([currentPath], outputPath, {
+      historyInputFiles,
+      maxHistoryRuns: 2,
+    });
+
+    const html = await readFile(outputPath, "utf8");
+    const historyHtml = html.split("<h2>7. Test Run History</h2>")[1].split("</section>")[0];
+    assert.doesNotMatch(historyHtml, /2026-12-10T12:00:00\.000Z/);
+    assert.match(historyHtml, /2026-12-11T12:00:00\.000Z/);
+    assert.match(historyHtml, /2026-12-12T12:00:00\.000Z/);
+    assert.match(historyHtml, /2026-12-13T12:00:00\.000Z/);
+    assert.match(historyHtml, /Changed scenarios/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("builds an HTML file from a run-results JSON file", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "report-builder-"));
   const inputPath = path.join(directory, "review.json");
