@@ -131,9 +131,10 @@ test("an explicit TEST_ENV overrides the inferred URL label", () => {
 
 test("groups all results under the package root when multi-app mode is disabled", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "pw-single-app-"));
-  const outputFile = path.join(directory, "report.json");
-  const summaryOutputFile = path.join(directory, "summary.html");
-  const historyDirectory = path.join(directory, "history");
+  const outputDirectory = path.join(directory, "test-results");
+  const outputFile = path.join(outputDirectory, "report.json");
+  const summaryOutputFile = path.join(outputDirectory, "summary.html");
+  const historyDirectory = path.join(directory, "ez-summary-history");
   await writeFile(
     path.join(directory, "package.json"),
     JSON.stringify({ name: "root-project-name" })
@@ -143,6 +144,7 @@ test("groups all results under the package root when multi-app mode is disabled"
     parent: { type: "root" },
     project: () => ({ name: "chromium" }),
   };
+  let outcome = "expected";
   const testCase = {
     parent: projectSuite,
     location: {
@@ -150,7 +152,7 @@ test("groups all results under the package root when multi-app mode is disabled"
     },
     title: "Search branches",
     results: [{ duration: 50, errors: [] }],
-    outcome: () => "expected",
+    outcome: () => outcome,
   };
   const loginTest = {
     ...testCase,
@@ -162,7 +164,6 @@ test("groups all results under the package root when multi-app mode is disabled"
   const reporter = new PlaywrightJsonReporter({
     outputFile,
     summaryOutputFile,
-    historyDirectory,
     multiApp: false,
   });
 
@@ -183,6 +184,19 @@ test("groups all results under the package root when multi-app mode is disabled"
         { app: "root-project-name", module: "Login" },
       ]
     );
+    assert.equal((await readdir(historyDirectory)).length, 1);
+
+    outcome = "unexpected";
+    await rm(outputDirectory, { recursive: true, force: true });
+    await reporter.onEnd({ status: "failed" });
+
+    const updatedReport = JSON.parse(await readFile(outputFile, "utf8"));
+    const updatedSummary = await readFile(summaryOutputFile, "utf8");
+    assert.notEqual(updatedReport.runId, report.runId);
+    assert.equal((await readdir(historyDirectory)).length, 2);
+    assert.match(updatedSummary, /Scenario changes from previous runs/);
+    assert.match(updatedSummary, /passed/);
+    assert.match(updatedSummary, /failed/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

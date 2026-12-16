@@ -91,7 +91,7 @@ function getStatus(outcome) {
   return "passed";
 }
 
-async function getRootProjectName(rootDir) {
+async function getRootProject(rootDir) {
   let directory = path.resolve(rootDir);
   while (true) {
     let packageJson;
@@ -106,7 +106,7 @@ async function getRootProjectName(rootDir) {
     if (packageJson !== undefined) {
       const packageName = JSON.parse(packageJson).name;
       if (typeof packageName === "string" && packageName.trim()) {
-        return packageName.trim();
+        return { name: packageName.trim(), directory };
       }
     }
 
@@ -118,10 +118,14 @@ async function getRootProjectName(rootDir) {
   }
 
   const absoluteRootDir = path.resolve(rootDir);
-  const rootFolder = path.basename(absoluteRootDir);
-  return rootFolder.toLowerCase() === "tests"
-    ? path.basename(path.dirname(absoluteRootDir))
-    : rootFolder;
+  const projectDirectory =
+    path.basename(absoluteRootDir).toLowerCase() === "tests"
+      ? path.dirname(absoluteRootDir)
+      : absoluteRootDir;
+  return {
+    name: path.basename(projectDirectory),
+    directory: projectDirectory,
+  };
 }
 
 export default class PlaywrightJsonReporter {
@@ -138,9 +142,9 @@ export default class PlaywrightJsonReporter {
     this.summaryOutputFile = path.resolve(
       options.summaryOutputFile || path.join("test-results", "summary.html")
     );
-    this.historyDirectory = path.resolve(
-      options.historyDirectory || path.join("test-results", "history")
-    );
+    this.historyDirectory = options.historyDirectory
+      ? path.resolve(options.historyDirectory)
+      : undefined;
     this.appNames = options.appNames || {};
     this.multiApp = options.multiApp ?? true;
     if (typeof this.multiApp !== "boolean") {
@@ -168,9 +172,11 @@ export default class PlaywrightJsonReporter {
       if (!this.suite) {
         throw new Error("Playwright reporter did not receive the test suite.");
       }
-      const rootProjectName = this.multiApp
-        ? undefined
-        : await getRootProjectName(this.rootDir);
+      const rootProject = await getRootProject(this.rootDir);
+      const rootProjectName = this.multiApp ? undefined : rootProject.name;
+      const historyDirectory =
+        this.historyDirectory ||
+        path.join(rootProject.directory, "ez-summary-history");
 
       const tests = this.suite
         .allTests()
@@ -237,20 +243,20 @@ export default class PlaywrightJsonReporter {
       await mkdir(path.dirname(this.outputFile), { recursive: true });
       const serializedReport = `${JSON.stringify(report, null, 2)}\n`;
       await writeFile(this.outputFile, serializedReport);
-      await mkdir(this.historyDirectory, { recursive: true });
+      await mkdir(historyDirectory, { recursive: true });
       const archiveFile = `run-${safeName(this.environment) || "local"}-${report.generatedAt.replaceAll(
         /[:.]/g,
         "-"
       )}-${report.runId.slice(0, 8)}.json`;
       await writeFile(
-        path.join(this.historyDirectory, archiveFile),
+        path.join(historyDirectory, archiveFile),
         serializedReport,
         { flag: "wx" }
       );
       await buildLatestReport({
         outputFile: this.summaryOutputFile,
         additionalInputFiles: [this.outputFile],
-        historyDirectory: this.historyDirectory,
+        historyDirectory,
         maxHistoryRuns: this.maxHistoryRuns,
       });
     } catch (error) {

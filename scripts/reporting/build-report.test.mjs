@@ -75,15 +75,29 @@ test("compares environment results and escapes report content", () => {
       makeCase("branches::<script>", "passed", "chromium", {
         title: "<script>alert(1)</script>",
       }),
+      makeCase("branches::stable", "passed", "chromium", {
+        title: "Stable scenario",
+      }),
     ]),
   ]);
   const html = renderReport(environments);
 
   assert.match(html, /Differences Between Environments/);
+  assert.match(html, /6\. Failed Test Cases/);
+  assert.match(html, /Remarks/);
+  assert.match(html, /<details class="app-scenarios" open>/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script>alert/);
   assert.match(html, /Review/);
   assert.match(html, /Canary/);
+  const failedCases = html.split("<h2>6. Failed Test Cases</h2>")[1].split("</section>")[0];
+  assert.match(failedCases, /&lt;script&gt;failure&lt;\/script&gt;/);
+  assert.doesNotMatch(failedCases, /Stable scenario/);
+  const scenarioResults = html.split("<h2>7. Scenario Results</h2>")[1].split("</section>")[0];
+  assert.doesNotMatch(scenarioResults, /&lt;script&gt;failure/);
+  assert.doesNotMatch(scenarioResults, /Remarks/);
+  assert.match(html, /&lt;script&gt;failure&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /Priority/);
 });
 
 test("groups test results by app folder and applies explicit display names", () => {
@@ -209,7 +223,7 @@ test("limits displayed history per app while comparing against earlier archives"
     });
 
     const html = await readFile(outputPath, "utf8");
-    const historyHtml = html.split("<h2>7. Test Run History</h2>")[1].split("</section>")[0];
+    const historyHtml = html.split("<h2>8. Test Run History</h2>")[1].split("</section>")[0];
     assert.doesNotMatch(historyHtml, /2026-12-10T12:00:00\.000Z/);
     assert.match(historyHtml, /2026-12-11T12:00:00\.000Z/);
     assert.match(historyHtml, /2026-12-12T12:00:00\.000Z/);

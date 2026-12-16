@@ -7,7 +7,7 @@ import { chromium } from "@playwright/test";
 
 const DEFAULT_INPUT_DIRECTORY = "test-results";
 const DEFAULT_OUTPUT_FILE = "test-results/summary.html";
-const DEFAULT_HISTORY_DIRECTORY = path.join(DEFAULT_INPUT_DIRECTORY, "history");
+const DEFAULT_HISTORY_DIRECTORY = "ez-summary-history";
 const DEFAULT_MAX_HISTORY_RUNS = 3;
 
 function escapeHtml(value) {
@@ -571,20 +571,89 @@ function renderCaseDetails(environment) {
           <td>${statusBadge(testCase.status)}</td>
           <td>${escapeHtml(testCase.projects.join(", "))}</td>
           <td>${(testCase.durationMs / 1000).toFixed(2)}s</td>
-          <td>${testCase.errors.map(escapeHtml).join("<br>") || "—"}</td>
         </tr>`
         )
         .join("");
       return `
-    <h3>${escapeHtml(environment.name)} — ${escapeHtml(app.name)}</h3>
+    <details class="app-scenarios" open>
+      <summary>${escapeHtml(environment.name)} — ${escapeHtml(app.name)}</summary>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Module</th><th>Scenario</th><th>Result</th><th>Browser project(s)</th><th>Duration</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      </div>
+    </details>`;
+    })
+    .join("");
+}
+
+function renderFailedCases(environments) {
+  const groupedCases = new Map();
+  for (const environment of environments) {
+    for (const testCase of environment.cases) {
+      const key = `${testCase.app}\u0000${testCase.caseId}`;
+      const environmentCases = groupedCases.get(key) ?? new Map();
+      environmentCases.set(environment.name, testCase);
+      groupedCases.set(key, environmentCases);
+    }
+  }
+
+  const failedCases = [...groupedCases.values()]
+    .filter((cases) => [...cases.values()].some((testCase) => testCase.status === "failed"))
+    .sort((left, right) => {
+      const leftCase = [...left.values()][0];
+      const rightCase = [...right.values()][0];
+      return (
+        leftCase.app.localeCompare(rightCase.app) ||
+        leftCase.module.localeCompare(rightCase.module) ||
+        leftCase.title.localeCompare(rightCase.title)
+      );
+    });
+
+  if (failedCases.length === 0) {
+    return `<p class="muted">No failed scenarios in the supplied results.</p>`;
+  }
+
+  const rows = failedCases
+    .map((cases) => {
+      const testCase = [...cases.values()][0];
+      const environmentCells = environments
+        .map((environment) => {
+          const result = cases.get(environment.name);
+          return `<td>${result ? statusBadge(result.status) : "Not present"}</td>`;
+        })
+        .join("");
+      const remarks = environments
+        .filter((environment) => cases.get(environment.name)?.status === "failed")
+        .map((environment) => {
+          const errors = cases.get(environment.name).errors;
+          return `${escapeHtml(environment.name)}: ${
+            errors.map(escapeHtml).join("<br>") || "No failure details provided"
+          }`;
+        })
+        .join("<br>");
+
+      return `
+        <tr>
+          <td>${escapeHtml(testCase.app)}</td>
+          <td>${escapeHtml(testCase.module)}</td>
+          <td>${escapeHtml(testCase.title)}</td>
+          ${environmentCells}
+          <td>${remarks}</td>
+        </tr>`;
+    })
+    .join("");
+
+  return `
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Module</th><th>Scenario</th><th>Result</th><th>Browser project(s)</th><th>Duration</th><th>Failure details</th></tr></thead>
+        <thead><tr><th>App</th><th>Module</th><th>Scenario</th>${environments
+          .map((environment) => `<th>${escapeHtml(environment.name)}</th>`)
+          .join("")}<th>Remarks</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>`;
-    })
-    .join("");
 }
 
 export function renderReport(environments, history = []) {
@@ -660,12 +729,17 @@ export function renderReport(environments, history = []) {
   </section>
 
   <section class="panel" style="margin-top:20px">
-    <h2>6. Scenario Results</h2>
+    <h2>6. Failed Test Cases</h2>
+    ${renderFailedCases(environments)}
+  </section>
+
+  <section class="panel" style="margin-top:20px">
+    <h2>7. Scenario Results</h2>
     ${environments.map(renderCaseDetails).join("")}
   </section>
 
   <section class="panel" style="margin-top:20px">
-    <h2>7. Test Run History</h2>
+    <h2>8. Test Run History</h2>
     ${renderRunHistory(history)}
   </section>
 

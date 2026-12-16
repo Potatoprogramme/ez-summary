@@ -6,6 +6,7 @@ dist/
 coverage/
 test-results/
 playwright-report/
+ez-summary-history/
 
 # Environment files
 .env

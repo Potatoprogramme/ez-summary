@@ -12,12 +12,6 @@ Install from a local checkout:
 npm install ../ez-summary
 ```
 
-Or install from its Git repository after publishing/pushing it:
-
-```sh
-npm install git+https://your-git-host/your-org/ez-summary.git
-```
-
 The consuming project needs `@playwright/test`. Install Chromium once for PDF
 export:
 
@@ -33,17 +27,20 @@ Add the package reporter to `playwright.config.ts` (or `.js`):
 export default defineConfig({
   reporter: [
     ["html"],
-    ["ez-summary/reporter", {
-      outputFile: "test-results/report-local.json",
-      summaryOutputFile: "test-results/summary.html",
-      multiApp: true,
-      maxHistoryRuns: 3,
-      appNames: {
-        "customer-portal": "Customer Portal",
-        "admin-console": "Admin Console"
-      }
-    }]
-  ]
+    [
+      "ez-summary/reporter",
+      {
+        outputFile: "test-results/report-local.json",
+        summaryOutputFile: "test-results/summary.html",
+        multiApp: true,
+        maxHistoryRuns: 3,
+        appNames: {
+          "customer-portal": "Customer Portal",
+          "admin-console": "Admin Console",
+        },
+      },
+    ],
+  ],
 });
 ```
 
@@ -66,7 +63,9 @@ Optionally set `appNames` to map folder names to display names, as shown above.
 Tests directly under `tests/` are grouped as `Other`. Setup and teardown tests
 are excluded.
 
-Each run is archived as a JSON file in `test-results/history/`. Set
+Each run is archived as a JSON file in `ez-summary-history/` at the consuming
+project root. This is intentionally outside Playwright's usual `test-results/`
+output directory, which Playwright cleans before a run. Set
 `multiApp: false` to group all tests under one app named from the consuming
 project's nearest ancestor `package.json` `name` (falling back to the project
 root folder name). This works when Playwright's `rootDir` points at `tests/`.
@@ -75,7 +74,8 @@ module path (for example, `tests/workroom/branches/...` becomes
 `Workroom / Branches`). The `appNames` map only applies when multi-app support
 is enabled.
 
-Set `historyDirectory` in the reporter options to change the archive location.
+Set `historyDirectory` in the reporter options to change the archive location;
+keep it outside the configured Playwright `outputDir`.
 `maxHistoryRuns` controls how many recent runs per environment/app appear in
 the HTML/PDF history and defaults to `3`. It does not delete older JSON files:
 all runs remain archived and are available for future comparisons.
@@ -84,10 +84,13 @@ For a project where the first-level `tests/` folders are modules rather than
 apps, disable multi-app grouping:
 
 ```js
-["ez-summary/reporter", {
-  multiApp: false,
-  maxHistoryRuns: 5
-}]
+[
+  "ez-summary/reporter",
+  {
+    multiApp: false,
+    maxHistoryRuns: 5,
+  },
+];
 ```
 
 Set `maxHistoryRuns: 0` to omit history from the generated report while keeping
@@ -106,9 +109,9 @@ is unset, and `APP_VERSION` provides the application version.
 3. The report groups scenarios by app folder and module. Results for the same
    scenario across browser projects are combined; a failure in any browser
    project makes that scenario fail overall.
-4. It saves a uniquely named copy of the JSON run in
-   `test-results/history/`, then compares each app's results with its previous
-   run in the same environment.
+4. It saves a uniquely named copy of the JSON run in `ez-summary-history/`,
+   then compares each app's results with its previous run in the same
+   environment.
 5. It generates `test-results/summary.html` and a matching
    `test-results/summary.pdf`. Open either file and scroll to **Test Run
    History** to see each archived run grouped by environment and app, its
@@ -116,6 +119,11 @@ is unset, and `APP_VERSION` provides the application version.
    **Scenario changes from previous runs** lists changed, added, or removed
    scenarios with their previous and current outcomes. The PDF contains the
    same history sections as the HTML.
+
+In the HTML report, click an app name under **Scenario Results** to collapse or
+expand that app's scenarios. **Failed Test Cases** is a separate table of
+scenarios that failed in at least one environment; it shows environment
+statuses and failure remarks, without a priority column.
 
 Set `TEST_ENV` (or let the reporter infer the environment from `BASE_URL`) to
 label each run. Run tests for different environments and their JSON files will
@@ -129,10 +137,12 @@ scenario table shows the current results, while history lists scenario-level
 details only when an outcome changes. With many apps or frequent changes, the
 HTML and PDF can still be long.
 
-All JSON run files are retained in `test-results/history/` (ignored by Git),
-even when they are outside the displayed history window. Persist that directory
-as a CI artifact or cache if you need history across CI jobs; otherwise, each
-fresh CI workspace starts without earlier runs.
+All JSON run files are retained in `ez-summary-history/` (ignored by Git), even
+when they are outside the displayed history window. Persist that directory as
+a CI artifact or cache if you need history across CI jobs; otherwise, each
+fresh CI workspace starts without earlier runs. Archives previously stored
+inside Playwright's cleaned `outputDir` may already have been deleted and
+cannot be recovered by ez-summary.
 
 ## Use the API or CLI
 
@@ -141,7 +151,7 @@ import { buildReport, buildLatestReport } from "ez-summary";
 
 await buildReport(
   ["test-results/report-review.json"],
-  "test-results/summary.html"
+  "test-results/summary.html",
 );
 await buildLatestReport();
 ```
@@ -221,4 +231,5 @@ From the package repository:
 ## License
 
 MIT
+
 # ez-summary
