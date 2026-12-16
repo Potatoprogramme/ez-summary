@@ -46,6 +46,23 @@ The reporter writes a PDF beside the HTML summary. By default, JSON files named
 label, `BASE_URL` is used to infer one when it is unset, and `APP_VERSION`
 provides the application version.
 
+## How it works
+
+1. Run `npx playwright test` with `ez-summary/reporter` configured in your
+   Playwright config.
+2. When the test run finishes, the reporter collects the results and writes a
+   JSON file such as `test-results/report-local.json`. This file is created by
+   the ez-summary reporter; it is not Playwright's built-in JSON report.
+3. The reporter reads the JSON result files in `test-results/` and combines
+   them. Results for the same scenario across browser projects are grouped
+   together; a failure in any project makes that scenario fail overall.
+4. It generates `test-results/summary.html` and a matching
+   `test-results/summary.pdf`. Open the HTML file in a browser or share the PDF.
+
+Set `TEST_ENV` (or let the reporter infer the environment from `BASE_URL`) to
+label each run. Run tests for different environments and their JSON files will
+be included in the comparison summary.
+
 ## Use the API or CLI
 
 ```js
@@ -71,4 +88,8 @@ The output PDF is written beside the HTML file. The API also exports
 `PlaywrightJsonReporter`.
 
 Run this package's tests with `npm test`.
+
+## License
+
+MIT
 # ez-summary

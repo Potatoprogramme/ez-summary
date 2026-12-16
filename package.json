@@ -9,7 +9,7 @@
     "./reporter": "./scripts/reporting/playwright-json-reporter.mjs"
   },
   "bin": {
-    "ez-summary": "./bin/ez-summary.mjs"
+    "ez-summary": "bin/ez-summary.mjs"
   },
   "files": [
     "bin/ez-summary.mjs",
@@ -34,5 +34,5 @@
     "test-report",
     "summary"
   ],
-  "license": "UNLICENSED"
+  "license": "MIT"
 }
