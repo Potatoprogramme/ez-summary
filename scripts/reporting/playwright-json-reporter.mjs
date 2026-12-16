@@ -1,0 +1,183 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { buildLatestReport } from "./build-report.mjs";
+
+const ENVIRONMENT_LABELS = [
+  ["review", "Review"],
+  ["canary", "Canary"],
+  ["staging", "Staging"],
+  ["stage", "Staging"],
+  ["production", "Production"],
+  ["prod", "Production"],
+  ["qa", "QA"],
+  ["development", "Development"],
+  ["dev", "Development"],
+  ["test", "Test"],
+];
+
+function getEnvironment() {
+  const explicitEnvironment = process.env.TEST_ENV?.trim();
+  if (explicitEnvironment) {
+    return explicitEnvironment;
+  }
+
+  const urlTokens = (process.env.BASE_URL ?? "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+
+  for (const [token, label] of ENVIRONMENT_LABELS) {
+    if (urlTokens.includes(token)) {
+      return label;
+    }
+  }
+
+  return "Local";
+}
+
+function safeName(value) {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+function getModule(relativeFile) {
+  const parts = relativeFile.replaceAll("\\", "/").split("/");
+  const testsIndex = parts.indexOf("tests");
+  const moduleParts =
+    testsIndex === -1
+      ? parts.slice(0, -1)
+      : parts.slice(testsIndex + 1, -1);
+
+  if (moduleParts.length === 0) {
+    return "Other";
+  }
+
+  return moduleParts
+    .map((part) =>
+      part
+        .split(/[-_]/)
+        .filter(Boolean)
+        .map((word) => word[0].toUpperCase() + word.slice(1))
+        .join(" ")
+    )
+    .join(" / ");
+}
+
+function getDescribeTitles(test) {
+  const titles = [];
+  let suite = test.parent;
+
+  while (suite && suite.type !== "file") {
+    if (suite.type === "describe") {
+      titles.unshift(suite.title);
+    }
+    suite = suite.parent;
+  }
+
+  return titles;
+}
+
+function getStatus(outcome) {
+  if (outcome === "unexpected") {
+    return "failed";
+  }
+  if (outcome === "skipped") {
+    return "skipped";
+  }
+  return "passed";
+}
+
+export default class PlaywrightJsonReporter {
+  constructor(options = {}) {
+    this.environment = getEnvironment();
+    this.appVersion = process.env.APP_VERSION?.trim() || "Not specified";
+    const defaultFile = path.join(
+      "test-results",
+      `report-${safeName(this.environment) || "local"}.json`
+    );
+    this.outputFile = path.resolve(
+      options.outputFile || process.env.PW_RESULTS_FILE || defaultFile
+    );
+    this.summaryOutputFile = path.resolve(
+      options.summaryOutputFile || path.join("test-results", "summary.html")
+    );
+    this.rootDir = process.cwd();
+    this.suite = undefined;
+  }
+
+  onBegin(config, suite) {
+    this.rootDir = config.rootDir;
+    this.suite = suite;
+  }
+
+  printsToStdio() {
+    return false;
+  }
+
+  async onEnd(runResult) {
+    try {
+      if (!this.suite) {
+        throw new Error("Playwright reporter did not receive the test suite.");
+      }
+
+      const tests = this.suite
+        .allTests()
+        .filter(
+          (test) =>
+            test.results.length > 0 &&
+            !["setup", "teardown"].includes(test.parent.project()?.name)
+        )
+        .map((test) => {
+          const relativeFile = path
+            .relative(this.rootDir, test.location.file)
+            .replaceAll("\\", "/");
+          const titles = [...getDescribeTitles(test), test.title];
+          const finalResult = test.results[test.results.length - 1];
+          const errors =
+            test.outcome() === "unexpected"
+              ? (finalResult?.errors ?? [])
+                  .map((error) => error.message)
+                  .filter(Boolean)
+              : [];
+
+          return {
+            caseId: `${relativeFile}::${titles.join(" > ")}`,
+            title: test.title,
+            suite: titles.slice(0, -1),
+            module: getModule(relativeFile),
+            file: relativeFile,
+            project: test.parent.project()?.name ?? "default",
+            status: getStatus(test.outcome()),
+            flaky: test.outcome() === "flaky",
+            durationMs: test.results.reduce(
+              (duration, result) => duration + result.duration,
+              0
+            ),
+            errors,
+          };
+        });
+
+      const report = {
+        format: "playwright-run-v1",
+        environment: this.environment,
+        appVersion: this.appVersion,
+        generatedAt: new Date().toISOString(),
+        runStatus: runResult.status,
+        tests,
+      };
+
+      await mkdir(path.dirname(this.outputFile), { recursive: true });
+      await writeFile(this.outputFile, `${JSON.stringify(report, null, 2)}\n`);
+      await buildLatestReport({
+        outputFile: this.summaryOutputFile,
+        additionalInputFiles: [this.outputFile],
+      });
+    } catch (error) {
+      console.error(`Could not write Playwright report: ${error.message}`);
+      return { status: "failed" };
+    }
+  }
+}

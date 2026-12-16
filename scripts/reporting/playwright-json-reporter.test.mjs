@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import PlaywrightJsonReporter from "./playwright-json-reporter.mjs";
+
+test("writes normalized test results with environment and module metadata", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "pw-reporter-"));
+  const outputFile = path.join(directory, "review.json");
+  const summaryOutputFile = path.join(directory, "summary.html");
+  const previousTestEnv = process.env.TEST_ENV;
+  const previousBaseUrl = process.env.BASE_URL;
+  delete process.env.TEST_ENV;
+  process.env.BASE_URL = "https://review.example.com";
+
+  const projectSuite = {
+    type: "project",
+    parent: { type: "root" },
+    project: () => ({ name: "chromium" }),
+  };
+  const fileSuite = {
+    type: "file",
+    parent: projectSuite,
+    project: projectSuite.project,
+  };
+  const describeSuite = {
+    type: "describe",
+    title: "Positive",
+    parent: fileSuite,
+    project: projectSuite.project,
+  };
+  const testCase = {
+    parent: describeSuite,
+    location: { file: "/repo/tests/workroom/branches/branches.spec.ts" },
+    title: "Search branches",
+    results: [{ duration: 125, errors: [] }],
+    outcome: () => "expected",
+  };
+  const reporter = new PlaywrightJsonReporter({
+    outputFile,
+    summaryOutputFile,
+  });
+
+  try {
+    reporter.onBegin({ rootDir: "/repo" }, { allTests: () => [testCase] });
+    await reporter.onEnd({ status: "passed" });
+
+    const report = JSON.parse(await readFile(outputFile, "utf8"));
+    const summary = await readFile(summaryOutputFile, "utf8");
+    assert.equal(report.environment, "Review");
+    assert.equal(report.runStatus, "passed");
+    assert.equal(report.tests[0].module, "Workroom / Branches");
+    assert.equal(report.tests[0].caseId, "tests/workroom/branches/branches.spec.ts::Positive > Search branches");
+    assert.equal(report.tests[0].status, "passed");
+    assert.equal(report.tests[0].durationMs, 125);
+    assert.match(summary, /Test Execution Report/);
+    assert.match(summary, /Review/);
+    assert.match(summary, /0\.13s/);
+  } finally {
+    if (previousTestEnv === undefined) {
+      delete process.env.TEST_ENV;
+    } else {
+      process.env.TEST_ENV = previousTestEnv;
+    }
+    if (previousBaseUrl === undefined) {
+      delete process.env.BASE_URL;
+    } else {
+      process.env.BASE_URL = previousBaseUrl;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an explicit TEST_ENV overrides the inferred URL label", () => {
+  const previousTestEnv = process.env.TEST_ENV;
+  const previousBaseUrl = process.env.BASE_URL;
+  process.env.TEST_ENV = "Canary";
+  process.env.BASE_URL = "https://review.example.com";
+
+  try {
+    const reporter = new PlaywrightJsonReporter();
+    assert.equal(reporter.environment, "Canary");
+  } finally {
+    if (previousTestEnv === undefined) {
+      delete process.env.TEST_ENV;
+    } else {
+      process.env.TEST_ENV = previousTestEnv;
+    }
+    if (previousBaseUrl === undefined) {
+      delete process.env.BASE_URL;
+    } else {
+      process.env.BASE_URL = previousBaseUrl;
+    }
+  }
+});
