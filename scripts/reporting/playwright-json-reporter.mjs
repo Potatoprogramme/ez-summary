@@ -44,13 +44,13 @@ function safeName(value) {
     .replace(/^-|-$/g, "");
 }
 
-function getModule(relativeFile) {
-  const parts = relativeFile.replaceAll("\\", "/").split("/");
+function getModule(filePath, multiApp) {
+  const parts = filePath.replaceAll("\\", "/").split("/");
   const testsIndex = parts.lastIndexOf("tests");
   const moduleParts =
     testsIndex === -1
       ? parts.slice(0, -1)
-      : parts.slice(testsIndex + 2, -1);
+      : parts.slice(testsIndex + (multiApp ? 2 : 1), -1);
 
   if (moduleParts.length === 0) {
     return "Other";
@@ -209,7 +209,7 @@ export default class PlaywrightJsonReporter {
             app: this.multiApp
               ? inferAppName(test.location.file, this.appNames)
               : rootProjectName,
-            module: getModule(test.location.file),
+            module: getModule(test.location.file, this.multiApp),
             file: relativeFile,
             project: test.parent.project()?.name ?? "default",
             status: getStatus(test.outcome()),

@@ -146,11 +146,18 @@ test("groups all results under the package root when multi-app mode is disabled"
   const testCase = {
     parent: projectSuite,
     location: {
-      file: path.join(directory, "tests/workroom/branches.spec.ts"),
+      file: path.join(directory, "tests/workroom/branches/branches.spec.ts"),
     },
     title: "Search branches",
     results: [{ duration: 50, errors: [] }],
     outcome: () => "expected",
+  };
+  const loginTest = {
+    ...testCase,
+    location: {
+      file: path.join(directory, "tests/login/login.spec.ts"),
+    },
+    title: "Login works",
   };
   const reporter = new PlaywrightJsonReporter({
     outputFile,
@@ -162,14 +169,20 @@ test("groups all results under the package root when multi-app mode is disabled"
   try {
     reporter.onBegin(
       { rootDir: path.join(directory, "tests") },
-      { allTests: () => [testCase] }
+      { allTests: () => [testCase, loginTest] }
     );
     await reporter.onEnd({ status: "passed" });
 
     const report = JSON.parse(await readFile(outputFile, "utf8"));
     assert.equal(report.multiApp, false);
     assert.equal(report.rootProjectName, "root-project-name");
-    assert.equal(report.tests[0].app, "root-project-name");
+    assert.deepEqual(
+      report.tests.map(({ app, module }) => ({ app, module })),
+      [
+        { app: "root-project-name", module: "Workroom / Branches" },
+        { app: "root-project-name", module: "Login" },
+      ]
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -70,7 +70,10 @@ Each run is archived as a JSON file in `test-results/history/`. Set
 `multiApp: false` to group all tests under one app named from the consuming
 project's nearest ancestor `package.json` `name` (falling back to the project
 root folder name). This works when Playwright's `rootDir` points at `tests/`.
-The `appNames` map only applies when multi-app support is enabled.
+With multi-app support disabled, all folders under `tests/` are retained in the
+module path (for example, `tests/workroom/branches/...` becomes
+`Workroom / Branches`). The `appNames` map only applies when multi-app support
+is enabled.
 
 Set `historyDirectory` in the reporter options to change the archive location.
 `maxHistoryRuns` controls how many recent runs per environment/app appear in
