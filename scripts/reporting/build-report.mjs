@@ -176,12 +176,31 @@ export function aggregateReports(reports) {
         : statuses.includes("passed")
           ? "passed"
           : "skipped";
+      const projects = [
+        ...new Set(testCase.executions.map((execution) => execution.project)),
+      ];
 
       return {
         ...testCase,
         status,
         flaky: testCase.executions.some((execution) => execution.flaky),
-        projects: [...new Set(testCase.executions.map((item) => item.project))],
+        projects,
+        projectStatuses: projects.map((project) => {
+          const projectExecutions = testCase.executions.filter(
+            (execution) => execution.project === project
+          );
+          const projectResults = projectExecutions.map(
+            (execution) => execution.status
+          );
+          return {
+            name: project,
+            status: projectResults.includes("failed")
+              ? "failed"
+              : projectResults.includes("passed")
+                ? "passed"
+                : "skipped",
+          };
+        }),
         durationMs: testCase.executions.reduce(
           (total, execution) => total + execution.durationMs,
           0
@@ -250,6 +269,16 @@ function percentage(value) {
 
 function statusBadge(status) {
   return `<span class="badge ${escapeHtml(status)}">${escapeHtml(status)}</span>`;
+}
+
+function renderProjectStatuses(testCase, failedOnly = false) {
+  return testCase.projectStatuses
+    .filter(({ status }) => !failedOnly || status === "failed")
+    .map(
+      ({ name, status }) =>
+        `<span class="badge browser-project ${escapeHtml(status)}">${escapeHtml(name)}: ${escapeHtml(status)}</span>`
+    )
+    .join(" ");
 }
 
 function renderSummaryTable(environments) {
@@ -373,6 +402,7 @@ function buildRunHistory(reports, maxHistoryRuns) {
         caseId: result.caseId,
         title: result.title,
         module: result.module,
+        flaky: executions.some((execution) => Boolean(execution.flaky)),
         status: statuses.includes("failed")
           ? "failed"
           : statuses.includes("passed")
@@ -420,7 +450,8 @@ function buildRunHistory(reports, maxHistoryRuns) {
           }))
           .filter(({ previous: oldCase, current: newCase }) =>
             oldCase && newCase
-              ? oldCase.status !== newCase.status
+              ? oldCase.status !== newCase.status ||
+                Boolean(oldCase.flaky) !== Boolean(newCase.flaky)
               : Boolean(oldCase || newCase)
           );
         return { ...current, previous, changedCases };
@@ -450,12 +481,15 @@ function renderRunHistory(history) {
           <th>${escapeHtml(run.app)}</th>
           <td>${escapeHtml(run.generatedAt)}</td>
           <td>${run.summary.passed} / ${run.summary.failed} / ${run.summary.skipped}</td>
-          <td>${run.previous ? escapeHtml(run.previous.generatedAt) : "First archived run"}</td>
-          <td>${run.previous ? run.changedCases.length : "—"}</td>
         </tr>`
     )
     .join("");
-  const changes = history
+  const latestRuns = new Map();
+  for (const run of history) {
+    latestRuns.set(`${run.environment}\u0000${run.app}`, run);
+  }
+  const comparisons = [...latestRuns.values()].filter((run) => run.previous);
+  const changes = comparisons
     .flatMap((run) =>
       run.changedCases.map(({ previous, current }) => {
         const testCase = current ?? previous;
@@ -465,26 +499,45 @@ function renderRunHistory(history) {
             <td>${escapeHtml(run.app)}</td>
             <td>${escapeHtml(testCase.module)}</td>
             <td>${escapeHtml(testCase.title)}</td>
-            <td>${previous ? statusBadge(previous.status) : "Not present"}</td>
-            <td>${current ? statusBadge(current.status) : "Not present"}</td>
+            <td>${renderHistoryOutcome(previous)}</td>
+            <td>${renderHistoryOutcome(current)}</td>
           </tr>`;
       })
     )
     .join("");
+  const comparisonRanges = comparisons
+    .map(
+      (run) =>
+        `${escapeHtml(run.environment)} / ${escapeHtml(run.app)}: current ${escapeHtml(
+          run.generatedAt
+        )}, previous ${escapeHtml(run.previous.generatedAt)}`
+    )
+    .join("<br>");
 
   return `
-    <p class="muted">Run history and changes are grouped by environment and app. Scenarios executed across browser projects are combined; a failed execution makes the scenario fail.</p>
+    <p class="muted">Run history is grouped by environment and app. The scenario comparison below only compares the latest run with its immediately previous run for each environment/app.</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Environment</th><th>App</th><th>Run</th><th>Passed / Failed / Skipped</th><th>Previous run</th><th>Changed scenarios</th></tr></thead>
+        <thead><tr><th>Environment</th><th>App</th><th>Run</th><th>Passed / Failed / Skipped</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
     ${
-      changes
-        ? `<h3>Scenario changes from previous runs</h3><div class="table-wrap"><table><thead><tr><th>Environment</th><th>App</th><th>Module</th><th>Scenario</th><th>Previous</th><th>Current</th></tr></thead><tbody>${changes}</tbody></table></div>`
-        : `<p>No scenario outcome changes between archived runs.</p>`
+      comparisons.length === 0
+        ? `<p class="muted">No previous archived run is available for comparison.</p>`
+        : changes
+        ? `<h3>Scenario changes (current run vs previous run)</h3><p class="muted">${comparisonRanges}</p><div class="table-wrap"><table><thead><tr><th>Environment</th><th>App</th><th>Module</th><th>Scenario</th><th>Previous</th><th>Current</th></tr></thead><tbody>${changes}</tbody></table></div>`
+          : `<p>No scenario status or flaky changes between the latest runs and their previous runs.</p>`
     }`;
+}
+
+function renderHistoryOutcome(testCase) {
+  if (!testCase) {
+    return "Not present";
+  }
+  return `${statusBadge(testCase.status)}${
+    testCase.flaky ? ' <span class="badge flaky">flaky</span>' : ""
+  }`;
 }
 
 function renderEnvironmentTable(environments) {
@@ -569,7 +622,7 @@ function renderCaseDetails(environment) {
           <td>${escapeHtml(testCase.module)}</td>
           <td>${escapeHtml(testCase.title)}${testCase.flaky ? ' <span class="badge flaky">flaky retry</span>' : ""}</td>
           <td>${statusBadge(testCase.status)}</td>
-          <td>${escapeHtml(testCase.projects.join(", "))}</td>
+          <td>${renderProjectStatuses(testCase)}</td>
           <td>${(testCase.durationMs / 1000).toFixed(2)}s</td>
         </tr>`
         )
@@ -621,7 +674,14 @@ function renderFailedCases(environments) {
       const environmentCells = environments
         .map((environment) => {
           const result = cases.get(environment.name);
-          return `<td>${result ? statusBadge(result.status) : "Not present"}</td>`;
+          if (!result) {
+            return "<td>Not present</td>";
+          }
+          const failedProjects =
+            result.status === "failed"
+              ? `<br><span class="muted">Failed browser(s):</span> ${renderProjectStatuses(result, true)}`
+              : "";
+          return `<td>${statusBadge(result.status)}${failedProjects}</td>`;
         })
         .join("");
       const remarks = environments
@@ -682,6 +742,7 @@ export function renderReport(environments, history = []) {
     .passed { color: #167447; } .failed { color: #b42318; } .skipped { color: #8a5a00; }
     .badge { display: inline-block; border-radius: 999px; padding: 3px 8px; font-size: .82rem; font-weight: 650; text-transform: capitalize; background: #edf1f7; }
     .badge.passed { background: #e6f5ed; } .badge.failed { background: #fdebea; } .badge.skipped { background: #fff3d6; } .badge.flaky { background: #fff3d6; color: #8a5a00; }
+    .browser-project { margin: 0 4px 4px 0; white-space: nowrap; }
     .notice { margin-top: 16px; border-left: 4px solid #5273b8; padding: 12px 14px; background: #eef3ff; border-radius: 4px; }
     details { margin-top: 24px; } summary { cursor: pointer; font-weight: 650; }
     @page { size: A4 landscape; margin: 12mm; }

@@ -61,6 +61,16 @@ test("aggregates browser projects into one scenario per environment", () => {
   });
   assert.equal(environment.cases[0].status, "failed");
   assert.deepEqual(environment.cases[0].projects, ["chromium", "firefox"]);
+  assert.deepEqual(environment.cases[0].projectStatuses, [
+    { name: "chromium", status: "passed" },
+    { name: "firefox", status: "failed" },
+  ]);
+  const html = renderReport([environment]);
+  assert.match(html, /class="badge browser-project passed">chromium: passed/);
+  assert.match(html, /class="badge browser-project failed">firefox: failed/);
+  const failedCases = html.split("<h2>6. Failed Test Cases</h2>")[1].split("</section>")[0];
+  assert.match(failedCases, /Failed browser\(s\):/);
+  assert.match(failedCases, /firefox: failed/);
 });
 
 test("compares environment results and escapes report content", () => {
@@ -177,7 +187,7 @@ test("compares archived runs for the same app and includes history in report", a
     assert.match(html, /2026-12-15T12:00:00.000Z/);
     assert.match(html, /2026-12-16T12:00:00.000Z/);
     assert.match(html, /Customer Portal/);
-    assert.match(html, /Changed scenarios/);
+    assert.match(html, /Scenario changes \(current run vs previous run\)/);
     assert.match(html, /failed/);
     assert.match(html, /passed/);
   } finally {
@@ -225,10 +235,86 @@ test("limits displayed history per app while comparing against earlier archives"
     const html = await readFile(outputPath, "utf8");
     const historyHtml = html.split("<h2>8. Test Run History</h2>")[1].split("</section>")[0];
     assert.doesNotMatch(historyHtml, /2026-12-10T12:00:00\.000Z/);
-    assert.match(historyHtml, /2026-12-11T12:00:00\.000Z/);
+    assert.doesNotMatch(historyHtml, /2026-12-11T12:00:00\.000Z/);
     assert.match(historyHtml, /2026-12-12T12:00:00\.000Z/);
     assert.match(historyHtml, /2026-12-13T12:00:00\.000Z/);
-    assert.match(historyHtml, /Changed scenarios/);
+    assert.match(historyHtml, /Scenario changes \(current run vs previous run\)/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("compares only the latest run with its previous run, including flaky changes", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-latest-"));
+  const file = "tests/portal/auth/login.spec.ts";
+  const runs = [
+    makeReport(
+      "Review",
+      [
+        makeCase("login::valid", "passed", "chromium", {
+          file,
+          module: "Auth",
+        }),
+      ],
+      { generatedAt: "2026-12-10T12:00:00.000Z", runId: "run-1" }
+    ),
+    makeReport(
+      "Review",
+      [
+        makeCase("login::valid", "failed", "chromium", {
+          file,
+          module: "Auth",
+        }),
+        makeCase("login::otp", "passed", "chromium", {
+          file,
+          module: "Auth",
+          flaky: true,
+        }),
+      ],
+      { generatedAt: "2026-12-11T12:00:00.000Z", runId: "run-2" }
+    ),
+    makeReport(
+      "Review",
+      [
+        makeCase("login::valid", "passed", "chromium", {
+          file,
+          module: "Auth",
+        }),
+        makeCase("login::otp", "passed", "chromium", {
+          file,
+          module: "Auth",
+          flaky: false,
+        }),
+      ],
+      { generatedAt: "2026-12-12T12:00:00.000Z", runId: "run-3" }
+    ),
+  ];
+  const previousPaths = [];
+  const currentPath = path.join(directory, "current.json");
+  const outputPath = path.join(directory, "summary.html");
+
+  try {
+    for (const [index, run] of runs.slice(0, -1).entries()) {
+      const reportPath = path.join(directory, `previous-${index}.json`);
+      await writeFile(reportPath, JSON.stringify(run));
+      previousPaths.push(reportPath);
+    }
+    await writeFile(currentPath, JSON.stringify(runs.at(-1)));
+    await buildReport([currentPath], outputPath, {
+      historyInputFiles: previousPaths,
+    });
+
+    const html = await readFile(outputPath, "utf8");
+    const comparison = html
+      .split("<h3>Scenario changes (current run vs previous run)</h3>")[1]
+      .split("</table>")[0];
+    assert.match(comparison, /2026-12-11T12:00:00\.000Z/);
+    assert.match(comparison, /2026-12-12T12:00:00\.000Z/);
+    assert.doesNotMatch(comparison, /2026-12-10T12:00:00\.000Z/);
+    assert.match(comparison, /failed/);
+    assert.match(comparison, /passed/);
+    assert.match(comparison, /flaky/);
+    assert.equal((comparison.match(/<tr>/g) ?? []).length, 3);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -88,7 +88,7 @@ test("writes normalized test results with environment and module metadata", asyn
     const allArchivedFiles = await readdir(historyDirectory);
     assert.equal(allArchivedFiles.length, 2);
     assert.notEqual(nextReport.runId, report.runId);
-    assert.match(updatedSummary, /Scenario changes from previous runs/);
+    assert.match(updatedSummary, /Scenario changes \(current run vs previous run\)/);
     assert.match(updatedSummary, /passed/);
     assert.match(updatedSummary, /failed/);
   } finally {
@@ -194,7 +194,7 @@ test("groups all results under the package root when multi-app mode is disabled"
     const updatedSummary = await readFile(summaryOutputFile, "utf8");
     assert.notEqual(updatedReport.runId, report.runId);
     assert.equal((await readdir(historyDirectory)).length, 2);
-    assert.match(updatedSummary, /Scenario changes from previous runs/);
+    assert.match(updatedSummary, /Scenario changes \(current run vs previous run\)/);
     assert.match(updatedSummary, /passed/);
     assert.match(updatedSummary, /failed/);
   } finally {

@@ -108,7 +108,9 @@ is unset, and `APP_VERSION` provides the application version.
    the ez-summary reporter; it is not Playwright's built-in JSON report.
 3. The report groups scenarios by app folder and module. Results for the same
    scenario across browser projects are combined; a failure in any browser
-   project makes that scenario fail overall.
+   project makes that scenario fail overall. **Scenario Results** shows each
+   browser project's outcome as a badge, with failed browsers highlighted in red;
+   the failed-case table also identifies which browser(s) failed.
 4. It saves a uniquely named copy of the JSON run in `ez-summary-history/`,
    then compares each app's results with its previous run in the same
    environment.
@@ -116,9 +118,10 @@ is unset, and `APP_VERSION` provides the application version.
    `test-results/summary.pdf`. Open either file and scroll to **Test Run
    History** to see each archived run grouped by environment and app, its
    passed/failed/skipped counts, and the number of changed scenarios.
-   **Scenario changes from previous runs** lists changed, added, or removed
-   scenarios with their previous and current outcomes. The PDF contains the
-   same history sections as the HTML.
+   **Scenario changes (current run vs previous run)** compares only the latest
+   run with its immediately preceding run for each environment/app. It lists
+   changed, added, or removed scenarios, including status and flaky-state
+   changes. The PDF contains the same history sections as the HTML.
 
 In the HTML report, click an app name under **Scenario Results** to collapse or
 expand that app's scenarios. **Failed Test Cases** is a separate table of
