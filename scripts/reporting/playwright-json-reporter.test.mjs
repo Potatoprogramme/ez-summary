@@ -53,7 +53,7 @@ test("writes normalized test results with environment and module metadata", asyn
 
   try {
     reporter.onBegin(
-      { rootDir: "/repo" },
+      { rootDir: "/repo/tests" },
       { allTests: () => [testCase, setupTest] }
     );
     await reporter.onEnd({ status: "passed" });
@@ -65,7 +65,7 @@ test("writes normalized test results with environment and module metadata", asyn
     assert.equal(report.runStatus, "passed");
     assert.equal(report.tests[0].app, "Customer App");
     assert.equal(report.tests[0].module, "Branches");
-    assert.equal(report.tests[0].caseId, "tests/workroom/branches/branches.spec.ts::Positive > Search branches");
+    assert.equal(report.tests[0].caseId, "workroom/branches/branches.spec.ts::Positive > Search branches");
     assert.equal(report.tests[0].status, "passed");
     assert.equal(report.tests[0].durationMs, 125);
     assert.equal(report.tests.length, 1);
@@ -161,7 +161,7 @@ test("groups all results under the package root when multi-app mode is disabled"
 
   try {
     reporter.onBegin(
-      { rootDir: directory },
+      { rootDir: path.join(directory, "tests") },
       { allTests: () => [testCase] }
     );
     await reporter.onEnd({ status: "passed" });

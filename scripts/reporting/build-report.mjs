@@ -48,7 +48,7 @@ function getPdfOutputPath(htmlOutputPath) {
 
 export function inferAppName(filePath, appNames = {}) {
   const parts = filePath.replaceAll("\\", "/").split("/");
-  const testsIndex = parts.indexOf("tests");
+  const testsIndex = parts.lastIndexOf("tests");
   const folderName = testsIndex === -1 ? undefined : parts[testsIndex + 1];
   if (!folderName || ["setup", "teardown"].includes(folderName.toLowerCase())) {
     return "Other";

@@ -46,7 +46,7 @@ function safeName(value) {
 
 function getModule(relativeFile) {
   const parts = relativeFile.replaceAll("\\", "/").split("/");
-  const testsIndex = parts.indexOf("tests");
+  const testsIndex = parts.lastIndexOf("tests");
   const moduleParts =
     testsIndex === -1
       ? parts.slice(0, -1)
@@ -92,20 +92,36 @@ function getStatus(outcome) {
 }
 
 async function getRootProjectName(rootDir) {
-  let packageJson;
-  try {
-    packageJson = await readFile(path.join(rootDir, "package.json"), "utf8");
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error;
+  let directory = path.resolve(rootDir);
+  while (true) {
+    let packageJson;
+    try {
+      packageJson = await readFile(path.join(directory, "package.json"), "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
     }
-    return path.basename(rootDir);
+
+    if (packageJson !== undefined) {
+      const packageName = JSON.parse(packageJson).name;
+      if (typeof packageName === "string" && packageName.trim()) {
+        return packageName.trim();
+      }
+    }
+
+    const parentDirectory = path.dirname(directory);
+    if (parentDirectory === directory) {
+      break;
+    }
+    directory = parentDirectory;
   }
 
-  const packageName = JSON.parse(packageJson).name;
-  return typeof packageName === "string" && packageName.trim()
-    ? packageName.trim()
-    : path.basename(rootDir);
+  const absoluteRootDir = path.resolve(rootDir);
+  const rootFolder = path.basename(absoluteRootDir);
+  return rootFolder.toLowerCase() === "tests"
+    ? path.basename(path.dirname(absoluteRootDir))
+    : rootFolder;
 }
 
 export default class PlaywrightJsonReporter {
@@ -162,8 +178,8 @@ export default class PlaywrightJsonReporter {
           const relativeFile = path
             .relative(this.rootDir, test.location.file)
             .replaceAll("\\", "/");
-          const parts = relativeFile.split("/");
-          const testsIndex = parts.indexOf("tests");
+          const parts = test.location.file.replaceAll("\\", "/").split("/");
+          const testsIndex = parts.lastIndexOf("tests");
           const appFolder = parts[testsIndex + 1]?.toLowerCase();
           return (
             test.results.length > 0 &&
@@ -191,9 +207,9 @@ export default class PlaywrightJsonReporter {
             title: test.title,
             suite: titles.slice(0, -1),
             app: this.multiApp
-              ? inferAppName(relativeFile, this.appNames)
+              ? inferAppName(test.location.file, this.appNames)
               : rootProjectName,
-            module: getModule(relativeFile),
+            module: getModule(test.location.file),
             file: relativeFile,
             project: test.parent.project()?.name ?? "default",
             status: getStatus(test.outcome()),
