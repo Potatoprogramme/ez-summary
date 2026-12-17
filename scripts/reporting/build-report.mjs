@@ -161,6 +161,10 @@ function getReportAppName(report, result) {
   return result.app || inferAppName(result.file || "");
 }
 
+function isMultiAppReport(report) {
+  return report.multiApp !== false;
+}
+
 export function aggregateReports(reports) {
   const environments = new Map();
 
@@ -328,7 +332,7 @@ function compareGeneratedAtDescending(left, right) {
 }
 
 function getHistoryRunKey(run) {
-  return `${run.environment}\u0000${run.runId || run.generatedAt}`;
+  return `${run.environment}\u0000${isMultiAppReport(run)}\u0000${run.runId || run.generatedAt}`;
 }
 
 function statusBadge(status) {
@@ -408,37 +412,51 @@ function renderAppSummaryTable(environments) {
 }
 
 function renderModuleTable(environments) {
-  const appModules = [
+  const appNames = [
     ...new Set(
       environments.flatMap((environment) =>
-        environment.apps.flatMap((app) =>
-          app.modules.map((module) => `${app.name}\u0000${module.name}`)
-        )
+        environment.apps.map((app) => app.name)
       )
     ),
   ].sort((a, b) => a.localeCompare(b));
-  const rows = appModules
-    .map((appModule) => {
-      const [appName, moduleName] = appModule.split("\u0000");
-      const cells = environments
-        .map((environment) => {
-          const app = environment.apps.find((item) => item.name === appName);
-          const module = app?.modules.find((item) => item.name === moduleName);
-          if (!module) {
-            return "<td>—</td>";
-          }
-          const { passed, failed, skipped } = module.summary;
-          return `<td>${module.summary.total} <span class="muted">(${passed} / ${failed} / ${skipped})</span></td>`;
-        })
-        .join("");
-      return `<tr><th>${escapeHtml(appName)} / ${escapeHtml(moduleName)}</th>${cells}</tr>`;
+  const rows = appNames
+    .flatMap((appName) => {
+      const moduleNames = [
+        ...new Set(
+          environments.flatMap(
+            (environment) =>
+              environment.apps
+                .find((app) => app.name === appName)
+                ?.modules.map((module) => module.name) ?? []
+          )
+        ),
+      ].sort((a, b) => a.localeCompare(b));
+
+      return moduleNames.map((moduleName, index) => {
+        const cells = environments
+          .map((environment) => {
+            const app = environment.apps.find((item) => item.name === appName);
+            const module = app?.modules.find((item) => item.name === moduleName);
+            if (!module) {
+              return "<td>—</td>";
+            }
+            const { passed, failed, skipped } = module.summary;
+            return `<td>${module.summary.total} <span class="muted">(${passed} / ${failed} / ${skipped})</span></td>`;
+          })
+          .join("");
+        const appCell =
+          index === 0
+            ? `<th class="grouped-label" rowspan="${moduleNames.length}">${escapeHtml(appName)}</th>`
+            : "";
+        return `<tr>${appCell}<th>${escapeHtml(moduleName)}</th>${cells}</tr>`;
+      });
     })
     .join("");
 
   return `
     <div class="table-wrap">
       <table>
-        <thead><tr><th>App / Module</th>${environments
+        <thead><tr><th>App</th><th>Module</th>${environments
           .map((environment) => `<th>${escapeHtml(environment.name)} cases (P / F / S)</th>`)
           .join("")}</tr></thead>
         <tbody>${rows}</tbody>
@@ -446,9 +464,10 @@ function renderModuleTable(environments) {
     </div>`;
 }
 
-function buildRunHistory(reports, maxHistoryRuns) {
+function buildRunHistory(reports, maxHistoryRuns, currentRunKeys) {
   const runs = new Map();
   for (const report of reports) {
+    const multiApp = isMultiAppReport(report);
     const apps = new Map();
     for (const result of report.tests) {
       const appName = getReportAppName(report, result);
@@ -477,26 +496,39 @@ function buildRunHistory(reports, maxHistoryRuns) {
     }
 
     for (const [app, cases] of apps) {
-      const key = `${report.environment}\u0000${app}`;
+      const key = `${report.environment}\u0000${multiApp}\u0000${app}`;
       const historyRuns = runs.get(key) ?? [];
       const caseList = [...cases.values()];
-      historyRuns.push({
+      const run = {
         environment: report.environment,
+        multiApp,
         app,
         runId: report.runId,
         generatedAt: report.generatedAt || "Unknown",
         cases: caseList,
         summary: summarizeCases(caseList),
-      });
+      };
+      run.isCurrent = currentRunKeys.has(getHistoryRunKey(run));
+      historyRuns.push(run);
       runs.set(key, historyRuns);
     }
   }
 
-  const history = [...runs.values()]
-    .flatMap((historyRuns) => {
-      historyRuns.sort((a, b) => a.generatedAt.localeCompare(b.generatedAt));
-      return historyRuns.map((current, index) => {
-        const previous = historyRuns[index - 1];
+  const comparableRuns = new Map();
+  for (const historyRuns of runs.values()) {
+    for (const run of historyRuns) {
+      const key = `${run.multiApp}\u0000${run.app}`;
+      const appRuns = comparableRuns.get(key) ?? [];
+      appRuns.push(run);
+      comparableRuns.set(key, appRuns);
+    }
+  }
+
+  const history = [...comparableRuns.values()]
+    .flatMap((appRuns) => {
+      appRuns.sort((a, b) => a.generatedAt.localeCompare(b.generatedAt));
+      return appRuns.map((current, index) => {
+        const previous = appRuns[index - 1];
         const previousCases = new Map(
           (previous?.cases ?? []).map((testCase) => [
             testCase.caseId,
@@ -529,26 +561,34 @@ function buildRunHistory(reports, maxHistoryRuns) {
         a.generatedAt.localeCompare(b.generatedAt)
     );
 
-  if (maxHistoryRuns === 0) {
-    return [];
-  }
-
-  const environmentRuns = new Map();
+  const runGroups = new Map();
   for (const run of history) {
-    const groups = environmentRuns.get(run.environment) ?? new Map();
-    groups.set(getHistoryRunKey(run), run);
-    environmentRuns.set(run.environment, groups);
+    const key = getHistoryRunKey(run);
+    const group = runGroups.get(key) ?? {
+      key,
+      generatedAt: run.generatedAt,
+      isCurrent: run.isCurrent,
+    };
+    group.isCurrent ||= run.isCurrent;
+    runGroups.set(key, group);
   }
 
-  const displayedRunKeys = new Set();
-  for (const groups of environmentRuns.values()) {
-    const latestRuns = [...groups.entries()]
-      .map(([key, run]) => ({ key, ...run }))
-      .sort(compareGeneratedAtDescending)
-      .slice(0, maxHistoryRuns);
-    for (const run of latestRuns) {
-      displayedRunKeys.add(run.key);
-    }
+  const orderedRunGroups = [...runGroups.values()].sort(
+    compareGeneratedAtDescending
+  );
+  const previousRunKeys = orderedRunGroups
+    .filter((run) => !run.isCurrent)
+    .slice(0, maxHistoryRuns)
+    .map((run) => run.key);
+  const displayedRunKeys = new Set([
+    ...orderedRunGroups
+      .filter((run) => run.isCurrent)
+      .map((run) => run.key),
+    ...previousRunKeys,
+  ]);
+
+  if (maxHistoryRuns === 0 && !orderedRunGroups.some((run) => run.isCurrent)) {
+    return [];
   }
 
   return history.map((run) => ({
@@ -557,7 +597,7 @@ function buildRunHistory(reports, maxHistoryRuns) {
   }));
 }
 
-function renderRunHistory(history, timeZone) {
+function renderRunHistory(history, timeZone, maxHistoryRuns) {
   if (history.length === 0) {
     return `<p class="muted">No archived test runs yet. History is recorded automatically after each Playwright run.</p>`;
   }
@@ -570,10 +610,13 @@ function renderRunHistory(history, timeZone) {
     const key = getHistoryRunKey(run);
     const group = runGroups.get(key) ?? {
       environment: run.environment,
+      multiApp: run.multiApp,
       runId: run.runId,
       generatedAt: run.generatedAt,
+      isCurrent: run.isCurrent,
       apps: [],
     };
+    group.isCurrent ||= run.isCurrent;
     group.apps.push(run);
     runGroups.set(key, group);
   }
@@ -583,79 +626,115 @@ function renderRunHistory(history, timeZone) {
       compareGeneratedAtDescending(left, right) ||
       left.environment.localeCompare(right.environment)
   );
-  const rows = groupedRuns
+  const timeline = groupedRuns
     .map((group) => {
       const apps = group.apps
         .sort((left, right) => left.app.localeCompare(right.app))
         .map(
           (run) => `
-          <div class="history-app">
+          <div class="timeline-app">
             <strong>${escapeHtml(run.app)}</strong>
-            <span class="history-counts">${run.summary.passed} / ${run.summary.failed} / ${run.summary.skipped}</span>
+            <span class="timeline-counts">
+              <span class="passed">${run.summary.passed} passed</span>
+              <span class="failed">${run.summary.failed} failed</span>
+              <span class="skipped">${run.summary.skipped} skipped</span>
+            </span>
           </div>`
         )
         .join("");
       return `
-        <tr>
-          <th>${escapeHtml(group.environment)}</th>
-          <td>${escapeHtml(formatDateTime(group.generatedAt, timeZone))}</td>
-          <td>${apps}</td>
-        </tr>`;
+        <article class="timeline-item">
+          <span class="timeline-marker"></span>
+          <div class="timeline-card">
+            <div class="timeline-heading">
+              <strong class="timeline-environment">${escapeHtml(group.environment)}</strong>
+              <span class="mode-badge">${group.multiApp ? "Multi-app" : "Single-app"}</span>
+              ${group.isCurrent ? '<span class="current-badge">Current run</span>' : ""}
+              <time>${escapeHtml(formatDateTime(group.generatedAt, timeZone))}</time>
+            </div>
+            <div class="timeline-apps">${apps}</div>
+          </div>
+        </article>`;
     })
     .join("");
-  const latestRuns = new Map();
-  for (const run of history) {
-    latestRuns.set(`${run.environment}\u0000${run.app}`, run);
-  }
-  const comparisons = [...latestRuns.values()]
-    .filter((run) => run.previous)
+  const comparisons = history
+    .filter(
+      (run) =>
+        run.isCurrent &&
+        run.previous &&
+        history.some(
+          (previousRun) =>
+            previousRun.displayInHistory &&
+            previousRun.app === run.app &&
+            getHistoryRunKey(previousRun) === getHistoryRunKey(run.previous)
+        )
+    )
     .sort(
       (left, right) =>
         compareGeneratedAtDescending(left, right) ||
         left.environment.localeCompare(right.environment) ||
         left.app.localeCompare(right.app)
     );
-  const changes = comparisons
-    .flatMap((run) =>
-      run.changedCases.map(({ previous, current }) => {
-        const testCase = current ?? previous;
-        return `
-          <tr>
-            <td>${escapeHtml(run.environment)}</td>
-            <td>${escapeHtml(run.app)}</td>
-            <td>${escapeHtml(testCase.module)}</td>
-            <td>${escapeHtml(testCase.title)}</td>
-            <td>${renderHistoryOutcome(previous)}</td>
-            <td>${renderHistoryOutcome(current)}</td>
-          </tr>`;
-      })
-    )
+  const comparisonSections = comparisons
+    .map((run) => {
+      const modules = new Map();
+      for (const change of run.changedCases) {
+        const testCase = change.current ?? change.previous;
+        const moduleChanges = modules.get(testCase.module) ?? [];
+        moduleChanges.push(change);
+        modules.set(testCase.module, moduleChanges);
+      }
+
+      const rows = [...modules.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .flatMap(([module, changes]) =>
+          changes
+            .sort((left, right) => {
+              const leftCase = left.current ?? left.previous;
+              const rightCase = right.current ?? right.previous;
+              return leftCase.title.localeCompare(rightCase.title);
+            })
+            .map(({ previous, current }, index) => `
+              <tr>
+                ${
+                  index === 0
+                    ? `<th class="grouped-label" rowspan="${changes.length}">${escapeHtml(module)}</th>`
+                    : ""
+                }
+                <td>${escapeHtml((current ?? previous).title)}</td>
+                <td>${renderHistoryOutcome(previous)}</td>
+                <td>${renderHistoryOutcome(current)}</td>
+              </tr>`)
+        )
+        .join("");
+      const comparisonTable = run.changedCases.length
+        ? `<div class="table-wrap"><table><thead><tr><th>Module</th><th>Scenario</th><th>Previous</th><th>Current</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<p class="muted">No scenario status or flaky changes in this comparison.</p>`;
+
+      return `
+        <div class="comparison-group">
+          <h4>${escapeHtml(run.environment)} — ${escapeHtml(run.app)}</h4>
+          <p class="muted">Comparing previous run from <strong>${escapeHtml(
+            run.previous.environment
+          )}</strong> at <strong>${escapeHtml(
+            formatDateTime(run.previous.generatedAt, timeZone)
+          )}</strong> with current run from <strong>${escapeHtml(
+            run.environment
+          )}</strong> at <strong>${escapeHtml(
+            formatDateTime(run.generatedAt, timeZone)
+          )}</strong>.</p>
+          ${comparisonTable}
+        </div>`;
+    })
     .join("");
-  const comparisonRanges = comparisons
-    .map(
-      (run) =>
-        `${escapeHtml(run.environment)} / ${escapeHtml(run.app)}: current ${escapeHtml(
-          formatDateTime(run.generatedAt, timeZone)
-        )}, previous ${escapeHtml(
-          formatDateTime(run.previous.generatedAt, timeZone)
-        )}`
-    )
-    .join("<br>");
 
   return `
-    <p class="muted">Run history is grouped by test run, with apps from the same multi-app run shown together. Times are displayed in ${escapeHtml(timeZone)}. The scenario comparison below only compares the latest run with its immediately previous run for each environment/app.</p>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Environment</th><th>Run (${escapeHtml(timeZone)})</th><th>Apps (Passed / Failed / Skipped)</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>
+    <p class="muted">Runs from all environments are shown newest first. Each timeline entry includes its app mode and results. Up to ${maxHistoryRuns} previous runs are included globally, in addition to the current run. Scenario comparisons show current runs against the immediately previous run for the same app and app mode, even when the previous run used a different environment, if that previous run is included in the timeline. Times are shown in ${escapeHtml(timeZone)}.</p>
+    <div class="run-timeline">${timeline}</div>
     ${
       comparisons.length === 0
         ? `<p class="muted">No previous archived run is available for comparison.</p>`
-        : changes
-        ? `<h3>Scenario changes (current run vs previous run)</h3><p class="muted">${comparisonRanges}</p><div class="table-wrap"><table><thead><tr><th>Environment</th><th>App</th><th>Module</th><th>Scenario</th><th>Previous</th><th>Current</th></tr></thead><tbody>${changes}</tbody></table></div>`
-          : `<p>No scenario status or flaky changes between the latest runs and their previous runs.</p>`
+        : `<h3>Scenario changes (current run vs previous run)</h3><p class="muted">Each section names the environment and app, then shows the exact previous and current run timestamps being compared. Only changed scenarios are listed.</p>${comparisonSections}`
     }`;
 }
 
@@ -742,22 +821,26 @@ function renderDifferences(environments) {
 function renderCaseDetails(environment) {
   return environment.apps
     .map((app) => {
-      const rows = app.cases
-        .slice()
-        .sort(
-          (a, b) =>
-            a.module.localeCompare(b.module) || a.title.localeCompare(b.title)
-        )
-        .map(
-          (testCase) => `
+      const rows = app.modules
+        .flatMap((module) => {
+          const cases = module.cases
+            .slice()
+            .sort((a, b) => a.title.localeCompare(b.title));
+          return cases.map(
+            (testCase, index) => `
         <tr>
-          <td>${escapeHtml(testCase.module)}</td>
+          ${
+            index === 0
+              ? `<td class="grouped-label" rowspan="${cases.length}">${escapeHtml(module.name)}</td>`
+              : ""
+          }
           <td>${escapeHtml(testCase.title)}${testCase.flaky ? ' <span class="badge flaky">flaky retry</span>' : ""}</td>
           <td>${statusBadge(testCase.status)}</td>
           <td>${renderProjectStatuses(testCase)}</td>
           <td>${(testCase.durationMs / 1000).toFixed(2)}s</td>
         </tr>`
-        )
+          );
+        })
         .join("");
       return `
     <details class="app-scenarios" open>
@@ -851,7 +934,8 @@ function renderFailedCases(environments) {
 export function renderReport(
   environments,
   history = [],
-  timeZone = DEFAULT_TIME_ZONE
+  timeZone = DEFAULT_TIME_ZONE,
+  maxHistoryRuns = DEFAULT_MAX_HISTORY_RUNS
 ) {
   validateTimeZone(timeZone);
   const generatedAt = new Date().toISOString();
@@ -880,9 +964,26 @@ export function renderReport(
     .badge { display: inline-block; border-radius: 999px; padding: 3px 8px; font-size: .82rem; font-weight: 650; text-transform: capitalize; background: #edf1f7; }
     .badge.passed { background: #e6f5ed; } .badge.failed { background: #fdebea; } .badge.skipped { background: #fff3d6; } .badge.flaky { background: #fff3d6; color: #8a5a00; }
     .browser-project { margin: 0 4px 4px 0; white-space: nowrap; }
-    .history-app { display: flex; justify-content: space-between; gap: 16px; }
-    .history-app + .history-app { margin-top: 5px; padding-top: 5px; border-top: 1px solid #e1e7f0; }
-    .history-counts { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .grouped-label { vertical-align: middle; }
+    .run-timeline { position: relative; margin-top: 20px; padding-left: 30px; }
+    .run-timeline::before { content: ""; position: absolute; top: 8px; bottom: 8px; left: 10px; width: 2px; background: #d7dfeb; }
+    .timeline-item { position: relative; margin-bottom: 18px; }
+    .timeline-marker { position: absolute; top: 20px; left: -26px; width: 14px; height: 14px; border: 3px solid white; border-radius: 50%; background: #5273b8; box-shadow: 0 0 0 2px #5273b8; }
+    .timeline-card { overflow: hidden; border: 1px solid #d7dfeb; border-radius: 10px; background: white; }
+    .timeline-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 14px 16px; background: #f3f6fa; }
+    .timeline-environment { font-size: 1.05rem; }
+    .mode-badge, .current-badge { border-radius: 999px; padding: 4px 9px; font-size: .78rem; font-weight: 650; }
+    .mode-badge { color: #39465c; background: #e4eaf3; }
+    .current-badge { color: #167447; background: #e6f5ed; }
+    .timeline-heading time { margin-left: auto; color: #39465c; font-variant-numeric: tabular-nums; }
+    .timeline-apps { padding: 0 16px; }
+    .timeline-app { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 12px 0; }
+    .timeline-app + .timeline-app { border-top: 1px solid #e1e7f0; }
+    .timeline-counts { display: flex; flex-wrap: wrap; gap: 6px; font-size: .82rem; font-weight: 650; }
+    .timeline-counts span { border-radius: 999px; padding: 4px 8px; }
+    .timeline-counts .passed { background: #e6f5ed; }
+    .timeline-counts .failed { background: #fdebea; }
+    .timeline-counts .skipped { background: #fff3d6; }
     .notice { margin-top: 16px; border-left: 4px solid #5273b8; padding: 12px 14px; background: #eef3ff; border-radius: 4px; }
     details { margin-top: 24px; } summary { cursor: pointer; font-weight: 650; }
     @page { size: A4 landscape; margin: 12mm; }
@@ -893,6 +994,7 @@ export function renderReport(
       table { min-width: 0; }
       thead { display: table-header-group; }
       tr { break-inside: avoid; }
+      .timeline-card { break-inside: avoid; }
     }
   </style>
 </head>
@@ -941,7 +1043,7 @@ export function renderReport(
 
   <section class="panel" style="margin-top:20px">
     <h2>8. Test Run History</h2>
-    ${renderRunHistory(history, timeZone)}
+    ${renderRunHistory(history, timeZone, maxHistoryRuns)}
   </section>
 
   <p class="notice">This version reports only scenarios discovered by Playwright in the supplied runs. Planned-but-unrun cases and N/A classifications require a separate test-case inventory; they are not inferred from skipped or missing tests.</p>
@@ -1006,9 +1108,9 @@ function uniqueHistoryReports(reports) {
   const seen = new Set();
   return reports.filter((report) => {
     const key = report.runId
-      ? `${report.environment}\u0000${report.runId}`
+      ? `${report.environment}\u0000${isMultiAppReport(report)}\u0000${report.runId}`
       : report.generatedAt
-        ? `${report.environment}\u0000${report.generatedAt}`
+        ? `${report.environment}\u0000${isMultiAppReport(report)}\u0000${report.generatedAt}`
         : undefined;
     if (!key) {
       return true;
@@ -1090,10 +1192,11 @@ export async function buildReport(
   ]);
   const history = buildRunHistory(
     uniqueHistoryReports(historicalReports),
-    maxHistoryRuns
+    maxHistoryRuns,
+    new Set(reports.map(getHistoryRunKey))
   );
   const environments = aggregateReports(reports);
-  const html = renderReport(environments, history, timeZone);
+  const html = renderReport(environments, history, timeZone, maxHistoryRuns);
   const absoluteOutputPath = path.resolve(outputFile);
 
   await mkdir(path.dirname(absoluteOutputPath), { recursive: true });
@@ -1115,12 +1218,15 @@ function uniquePaths(filePaths) {
 export async function buildLatestReport({
   outputFile = DEFAULT_OUTPUT_FILE,
   additionalInputFiles = [],
+  currentInputFilesOnly = false,
   historyInputFiles = [],
   historyDirectory = DEFAULT_HISTORY_DIRECTORY,
   maxHistoryRuns = DEFAULT_MAX_HISTORY_RUNS,
   timeZone = DEFAULT_TIME_ZONE,
 } = {}) {
-  const defaultInputs = await findDefaultInputs(DEFAULT_INPUT_DIRECTORY);
+  const defaultInputs = currentInputFilesOnly
+    ? []
+    : await findDefaultInputs(DEFAULT_INPUT_DIRECTORY);
   const inputFiles = [
     ...uniquePaths([...defaultInputs, ...additionalInputFiles]),
   ];

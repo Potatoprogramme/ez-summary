@@ -165,6 +165,48 @@ test("groups test results by app folder and applies explicit display names", () 
   assert.match(html, /Admin Console/);
 });
 
+test("groups repeated app and module labels in summary tables", () => {
+  const environments = aggregateReports([
+    makeReport("Review", [
+      makeCase("portal::login", "passed", "chromium", {
+        file: "tests/portal/auth/login.spec.ts",
+        module: "Auth",
+        title: "Valid login",
+      }),
+      makeCase("portal::reset", "passed", "chromium", {
+        file: "tests/portal/auth/reset.spec.ts",
+        module: "Auth",
+        title: "Reset password",
+      }),
+      makeCase("portal::billing", "passed", "chromium", {
+        file: "tests/portal/billing/invoice.spec.ts",
+        module: "Billing",
+        title: "Create invoice",
+      }),
+      makeCase("admin::users", "passed", "chromium", {
+        file: "tests/admin/users/list.spec.ts",
+        module: "Users",
+        title: "List users",
+      }),
+    ]),
+  ]);
+  const html = renderReport(environments);
+  const moduleSummary = html
+    .split("<h2>4. Results by App and Module</h2>")[1]
+    .split("</section>")[0];
+  const scenarioResults = html
+    .split("<h2>7. Scenario Results</h2>")[1]
+    .split("</section>")[0];
+  const portalScenarios = scenarioResults
+    .split("<summary>Review — Portal</summary>")[1]
+    .split("</details>")[0];
+
+  assert.match(moduleSummary, /<th>App<\/th><th>Module<\/th>/);
+  assert.match(moduleSummary, /<th class="grouped-label" rowspan="2">Portal<\/th>/);
+  assert.match(portalScenarios, /<td class="grouped-label" rowspan="2">Auth<\/td>/);
+  assert.equal((portalScenarios.match(/>Auth<\/td>/g) ?? []).length, 1);
+});
+
 test("compares archived runs for the same app and includes history in report", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-"));
   const previousPath = path.join(directory, "previous.json");
@@ -253,62 +295,155 @@ test("groups apps from the same run and sorts history newest first", async () =>
 
     const html = await readFile(outputPath, "utf8");
     const historyHtml = html.split("<h2>8. Test Run History</h2>")[1].split("</section>")[0];
-    const runTable = historyHtml.split("</table>")[0];
-    const runRows = runTable.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1]?.match(/<tr>[\s\S]*?<\/tr>/g);
+    const timelineItems = historyHtml.match(/<article class="timeline-item">/g);
 
-    assert.equal(runRows?.length, 2);
-    assert.match(runRows[0], /Dec 17, 2026, 12:20:55 AM UTC/);
-    assert.match(runRows[0], /Login/);
-    assert.match(runRows[0], /Workroom/);
-    assert.match(runRows[1], /Dec 16, 2026, 9:00:01 AM UTC/);
-    assert.match(runRows[1], /Login/);
-    assert.match(runRows[1], /Workroom/);
-    assert.doesNotMatch(runTable, /2026-12-\d\dT/);
+    assert.equal(timelineItems?.length, 2);
+    assert.match(historyHtml, /Dec 17, 2026, 12:20:55 AM UTC/);
+    assert.match(historyHtml, /Dec 16, 2026, 9:00:01 AM UTC/);
+    assert.match(historyHtml, /Login/);
+    assert.match(historyHtml, /Workroom/);
+    assert.doesNotMatch(historyHtml, /2026-12-\d\dT/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("limits history runs per environment across apps while comparing earlier archives", async () => {
+test("history includes all environments but compares only current runs in the same mode", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-scope-"));
+  const currentPath = path.join(directory, "current.json");
+  const historyPaths = [];
+  const outputPath = path.join(directory, "summary.html");
+  const file = "tests/portal/auth/login.spec.ts";
+  const reports = [
+    makeReport(
+      "Development",
+      [makeCase("login::valid", "passed", "chromium", { file, module: "Auth" })],
+      { generatedAt: "2026-12-16T12:00:00.000Z", runId: "dev-multi-previous", multiApp: true }
+    ),
+    makeReport(
+      "Development",
+      [
+        makeCase("login::valid", "failed", "chromium", {
+          file: "tests/root/auth/login.spec.ts",
+          module: "Auth",
+        }),
+      ],
+      {
+        generatedAt: "2026-12-16T13:00:00.000Z",
+        runId: "dev-single",
+        multiApp: false,
+        rootProjectName: "Root project",
+      }
+    ),
+    makeReport(
+      "Local",
+      [makeCase("login::valid", "passed", "chromium", { file, module: "Auth" })],
+      { generatedAt: "2026-12-16T14:30:00.000Z", runId: "local-multi-previous", multiApp: true }
+    ),
+    makeReport(
+      "Local",
+      [makeCase("login::valid", "failed", "chromium", { file, module: "Auth" })],
+      { generatedAt: "2026-12-16T14:45:00.000Z", runId: "local-multi-latest", multiApp: true }
+    ),
+  ];
+
+  try {
+    await writeFile(
+      currentPath,
+      JSON.stringify(
+        makeReport(
+          "Development",
+          [makeCase("login::valid", "failed", "chromium", { file, module: "Auth" })],
+          {
+            generatedAt: "2026-12-17T12:00:00.000Z",
+            runId: "dev-multi-current",
+            multiApp: true,
+          }
+        )
+      )
+    );
+    for (const [index, report] of reports.entries()) {
+      const historyPath = path.join(directory, `history-${index}.json`);
+      await writeFile(historyPath, JSON.stringify(report));
+      historyPaths.push(historyPath);
+    }
+
+    await buildReport([currentPath], outputPath, {
+      historyInputFiles: historyPaths,
+      maxHistoryRuns: 5,
+    });
+
+    const html = await readFile(outputPath, "utf8");
+    const historyHtml = html
+      .split("<h2>8. Test Run History</h2>")[1]
+      .split("</section>")[0];
+    const timelineItems = historyHtml.match(/<article class="timeline-item">/g);
+
+    assert.equal(timelineItems?.length, 5);
+    assert.match(historyHtml, /Development/);
+    assert.match(historyHtml, /Local/);
+    assert.match(historyHtml, /Root project/);
+    assert.match(historyHtml, /Multi-app/);
+    assert.match(historyHtml, /Single-app/);
+    assert.match(historyHtml, /Development — Portal/);
+    assert.match(historyHtml, /Dec 16, 2026, 12:00:00 PM UTC/);
+    assert.match(historyHtml, /Dec 17, 2026, 12:00:00 PM UTC/);
+    const comparisonHtml = historyHtml.split(
+      "<h3>Scenario changes (current run vs previous run)</h3>"
+    )[1];
+    assert.match(comparisonHtml, /Development — Portal/);
+    assert.match(
+      comparisonHtml,
+      /previous run from <strong>Local<\/strong> at <strong>Dec 16, 2026, 2:45:00 PM UTC<\/strong> with current run from <strong>Development<\/strong>/
+    );
+    assert.doesNotMatch(comparisonHtml, /Local — Portal/);
+    assert.doesNotMatch(comparisonHtml, /Root project/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("limits the total number of previous runs across environments", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-limit-"));
   const historyInputFiles = [];
-  const timestamps = [
-    "2026-12-10T12:00:00.000Z",
-    "2026-12-11T12:00:00.000Z",
-    "2026-12-12T12:00:00.000Z",
-    "2026-12-13T12:00:00.000Z",
+  const archivedReports = [
+    ["Local", "2026-12-10T12:00:00.000Z", "local-1"],
+    ["Review", "2026-12-11T12:00:00.000Z", "review-1"],
+    ["Staging", "2026-12-12T12:00:00.000Z", "staging-1"],
+    ["Development", "2026-12-12T12:30:00.000Z", "development-1"],
   ];
-  const reports = timestamps.map((generatedAt, index) =>
+  const makeRun = (environment, generatedAt, runId, status = "passed") =>
     makeReport(
-      "Review",
+      environment,
       [
-        makeCase(
-          "login::valid",
-          index === 2 ? "failed" : "passed",
-          "chromium",
-          {
-            file: "tests/login/auth/login.spec.ts",
-            module: "Auth",
-          }
-        ),
+        makeCase("login::valid", status, "chromium", {
+          file: "tests/login/auth/login.spec.ts",
+          module: "Auth",
+        }),
         makeCase("workroom::branches", "passed", "chromium", {
           file: "tests/workroom/branches/branches.spec.ts",
           module: "Branches",
         }),
       ],
-      { generatedAt, runId: `run-${index}` }
-    )
+      { generatedAt, runId, multiApp: true }
+    );
+  const currentReport = makeRun(
+    "Development",
+    "2026-12-13T12:00:00.000Z",
+    "development-current",
+    "failed"
   );
   const currentPath = path.join(directory, "current.json");
   const outputPath = path.join(directory, "summary.html");
 
   try {
-    for (const [index, report] of reports.slice(0, -1).entries()) {
+    for (const [index, [environment, generatedAt, runId]] of archivedReports.entries()) {
+      const report = makeRun(environment, generatedAt, runId);
       const historyPath = path.join(directory, `history-${index}.json`);
       await writeFile(historyPath, JSON.stringify(report));
       historyInputFiles.push(historyPath);
     }
-    await writeFile(currentPath, JSON.stringify(reports.at(-1)));
+    await writeFile(currentPath, JSON.stringify(currentReport));
     await buildReport([currentPath], outputPath, {
       historyInputFiles,
       maxHistoryRuns: 2,
@@ -316,19 +451,17 @@ test("limits history runs per environment across apps while comparing earlier ar
 
     const html = await readFile(outputPath, "utf8");
     const historyHtml = html.split("<h2>8. Test Run History</h2>")[1].split("</section>")[0];
-    const runTable = historyHtml.split("</table>")[0];
-    const runRows = runTable.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1]?.match(/<tr>[\s\S]*?<\/tr>/g);
-    assert.equal(runRows?.length, 2);
-    assert.doesNotMatch(runTable, /Dec 10, 2026/);
-    assert.doesNotMatch(runTable, /Dec 11, 2026/);
-    assert.match(runTable, /Dec 12, 2026, 12:00:00 PM UTC/);
-    assert.match(runTable, /Dec 13, 2026, 12:00:00 PM UTC/);
-    for (const row of runRows) {
-      assert.match(row, /Login/);
-      assert.match(row, /Workroom/);
-    }
+    const timelineItems = historyHtml.match(/<article class="timeline-item">/g);
+    assert.equal(timelineItems?.length, 3);
+    assert.doesNotMatch(historyHtml, /Dec 10, 2026/);
+    assert.doesNotMatch(historyHtml, /Dec 11, 2026/);
+    assert.match(historyHtml, /Dec 12, 2026, 12:00:00 PM UTC/);
+    assert.match(historyHtml, /Dec 12, 2026, 12:30:00 PM UTC/);
+    assert.match(historyHtml, /Dec 13, 2026, 12:00:00 PM UTC/);
+    assert.match(historyHtml, /Staging/);
+    assert.match(historyHtml, /Development/);
     assert.ok(
-      runTable.indexOf("Dec 13, 2026") < runTable.indexOf("Dec 12, 2026"),
+      historyHtml.indexOf("Dec 13, 2026") < historyHtml.indexOf("Dec 12, 2026, 12:30:00 PM"),
       "history should be displayed newest first"
     );
     assert.match(historyHtml, /Scenario changes \(current run vs previous run\)/);
@@ -401,6 +534,12 @@ test("compares only the latest run with its previous run, including flaky change
     const comparison = html
       .split("<h3>Scenario changes (current run vs previous run)</h3>")[1]
       .split("</table>")[0];
+    assert.match(comparison, /Review — Portal/);
+    assert.match(
+      comparison,
+      /previous run from <strong>Review<\/strong> at <strong>Dec 11, 2026, 12:00:00 PM UTC<\/strong> with current run from <strong>Review<\/strong> at <strong>Dec 12, 2026, 12:00:00 PM UTC<\/strong>/
+    );
+    assert.match(comparison, /<th>Module<\/th><th>Scenario<\/th><th>Previous<\/th><th>Current<\/th>/);
     assert.match(comparison, /Dec 11, 2026, 12:00:00 PM UTC/);
     assert.match(comparison, /Dec 12, 2026, 12:00:00 PM UTC/);
     assert.doesNotMatch(comparison, /Dec 10, 2026/);
@@ -408,6 +547,7 @@ test("compares only the latest run with its previous run, including flaky change
     assert.match(comparison, /passed/);
     assert.match(comparison, /flaky/);
     assert.equal((comparison.match(/<tr>/g) ?? []).length, 3);
+    assert.match(comparison, /<th class="grouped-label" rowspan="2">Auth<\/th>/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -433,7 +573,8 @@ test("builds an HTML file from a run-results JSON file", async () => {
     assert.match(html, /Test Execution Report/);
     assert.match(html, /Workroom \/ Branches/);
     assert.match(html, /100\.0%/);
-    assert.match(html, /Run \(Asia\/Manila\)/);
+    assert.match(html, /<div class="run-timeline">/);
+    assert.match(html, /Current run/);
     assert.match(html, /Dec 16, 2026, 8:00:00 AM Asia\/Manila/);
     assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
   } finally {

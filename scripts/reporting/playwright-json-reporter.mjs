@@ -262,6 +262,7 @@ export default class PlaywrightJsonReporter {
       await buildLatestReport({
         outputFile: this.summaryOutputFile,
         additionalInputFiles: [this.outputFile],
+        currentInputFilesOnly: true,
         historyDirectory,
         maxHistoryRuns: this.maxHistoryRuns,
         timeZone: this.timeZone,

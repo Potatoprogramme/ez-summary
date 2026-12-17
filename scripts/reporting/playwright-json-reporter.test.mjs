@@ -74,8 +74,9 @@ test("writes normalized test results with environment and module metadata", asyn
     assert.match(summary, /Review/);
     assert.match(summary, /Customer App/);
     assert.match(summary, /Test Run History/);
-    assert.match(summary, /Times are displayed in Asia\/Manila/);
-    assert.match(summary, /Run \(Asia\/Manila\)/);
+    assert.match(summary, /Runs from all environments are shown newest first/);
+    assert.match(summary, /Current run/);
+    assert.match(summary, /Asia\/Manila/);
     assert.match(summary, /0\.13s/);
     const archivedFiles = await readdir(historyDirectory);
     assert.equal(archivedFiles.length, 1);
