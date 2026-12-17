@@ -116,8 +116,10 @@ is unset, and `APP_VERSION` provides the application version.
    environment.
 5. It generates `test-results/summary.html` and a matching
    `test-results/summary.pdf`. Open either file and scroll to **Test Run
-   History** to see each archived run grouped by environment and app, its
-   passed/failed/skipped counts, and the number of changed scenarios.
+   History** to see archived runs grouped by test run, with apps from the same
+   multi-app run shown together. Runs are ordered newest first, and timestamps
+   are displayed in a readable UTC format. Each app's passed/failed/skipped
+   counts and the number of changed scenarios are included.
    **Scenario changes (current run vs previous run)** compares only the latest
    run with its immediately preceding run for each environment/app. It lists
    changed, added, or removed scenarios, including status and flaky-state

@@ -184,12 +184,71 @@ test("compares archived runs for the same app and includes history in report", a
 
     const html = await readFile(outputPath, "utf8");
     assert.match(html, /Test Run History/);
-    assert.match(html, /2026-12-15T12:00:00.000Z/);
-    assert.match(html, /2026-12-16T12:00:00.000Z/);
+    assert.match(html, /Dec 15, 2026, 12:00:00 PM UTC/);
+    assert.match(html, /Dec 16, 2026, 12:00:00 PM UTC/);
     assert.match(html, /Customer Portal/);
     assert.match(html, /Scenario changes \(current run vs previous run\)/);
     assert.match(html, /failed/);
     assert.match(html, /passed/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("groups apps from the same run and sorts history newest first", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-groups-"));
+  const previousPath = path.join(directory, "previous.json");
+  const currentPath = path.join(directory, "current.json");
+  const outputPath = path.join(directory, "summary.html");
+  const previous = makeReport(
+    "Review",
+    [
+      makeCase("login::valid", "passed", "chromium", {
+        file: "tests/login/auth.spec.ts",
+        module: "Auth",
+      }),
+      makeCase("workroom::branches", "failed", "chromium", {
+        file: "tests/workroom/branches.spec.ts",
+        module: "Branches",
+      }),
+    ],
+    { generatedAt: "2026-12-16T09:00:01.710Z", runId: "multi-app-previous" }
+  );
+  const current = makeReport(
+    "Review",
+    [
+      makeCase("login::valid", "passed", "chromium", {
+        file: "tests/login/auth.spec.ts",
+        module: "Auth",
+      }),
+      makeCase("workroom::branches", "passed", "chromium", {
+        file: "tests/workroom/branches.spec.ts",
+        module: "Branches",
+      }),
+    ],
+    { generatedAt: "2026-12-17T00:20:55.028Z", runId: "multi-app-current" }
+  );
+
+  try {
+    await writeFile(previousPath, JSON.stringify(previous));
+    await writeFile(currentPath, JSON.stringify(current));
+    await buildReport([currentPath], outputPath, {
+      historyInputFiles: [previousPath],
+    });
+
+    const html = await readFile(outputPath, "utf8");
+    const historyHtml = html.split("<h2>8. Test Run History</h2>")[1].split("</section>")[0];
+    const runTable = historyHtml.split("</table>")[0];
+    const runRows = runTable.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1]?.match(/<tr>[\s\S]*?<\/tr>/g);
+
+    assert.equal(runRows?.length, 2);
+    assert.match(runRows[0], /Dec 17, 2026, 12:20:55 AM UTC/);
+    assert.match(runRows[0], /Login/);
+    assert.match(runRows[0], /Workroom/);
+    assert.match(runRows[1], /Dec 16, 2026, 9:00:01 AM UTC/);
+    assert.match(runRows[1], /Login/);
+    assert.match(runRows[1], /Workroom/);
+    assert.doesNotMatch(runTable, /2026-12-\d\dT/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -234,10 +293,15 @@ test("limits displayed history per app while comparing against earlier archives"
 
     const html = await readFile(outputPath, "utf8");
     const historyHtml = html.split("<h2>8. Test Run History</h2>")[1].split("</section>")[0];
-    assert.doesNotMatch(historyHtml, /2026-12-10T12:00:00\.000Z/);
-    assert.doesNotMatch(historyHtml, /2026-12-11T12:00:00\.000Z/);
-    assert.match(historyHtml, /2026-12-12T12:00:00\.000Z/);
-    assert.match(historyHtml, /2026-12-13T12:00:00\.000Z/);
+    const runTable = historyHtml.split("</table>")[0];
+    assert.doesNotMatch(runTable, /Dec 10, 2026/);
+    assert.doesNotMatch(runTable, /Dec 11, 2026/);
+    assert.match(runTable, /Dec 12, 2026, 12:00:00 PM UTC/);
+    assert.match(runTable, /Dec 13, 2026, 12:00:00 PM UTC/);
+    assert.ok(
+      runTable.indexOf("Dec 13, 2026") < runTable.indexOf("Dec 12, 2026"),
+      "history should be displayed newest first"
+    );
     assert.match(historyHtml, /Scenario changes \(current run vs previous run\)/);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -308,9 +372,9 @@ test("compares only the latest run with its previous run, including flaky change
     const comparison = html
       .split("<h3>Scenario changes (current run vs previous run)</h3>")[1]
       .split("</table>")[0];
-    assert.match(comparison, /2026-12-11T12:00:00\.000Z/);
-    assert.match(comparison, /2026-12-12T12:00:00\.000Z/);
-    assert.doesNotMatch(comparison, /2026-12-10T12:00:00\.000Z/);
+    assert.match(comparison, /Dec 11, 2026, 12:00:00 PM UTC/);
+    assert.match(comparison, /Dec 12, 2026, 12:00:00 PM UTC/);
+    assert.doesNotMatch(comparison, /Dec 10, 2026/);
     assert.match(comparison, /failed/);
     assert.match(comparison, /passed/);
     assert.match(comparison, /flaky/);

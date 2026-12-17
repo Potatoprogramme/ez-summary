@@ -267,6 +267,39 @@ function percentage(value) {
   return `${(value * 100).toFixed(1)}%`;
 }
 
+const reportDateTimeFormatter = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: true,
+  timeZone: "UTC",
+});
+
+function formatDateTime(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value || "Unknown"
+    : `${reportDateTimeFormatter.format(date)} UTC`;
+}
+
+function compareGeneratedAtDescending(left, right) {
+  const leftTime = new Date(left.generatedAt).getTime();
+  const rightTime = new Date(right.generatedAt).getTime();
+  const leftIsValid = Number.isFinite(leftTime);
+  const rightIsValid = Number.isFinite(rightTime);
+
+  if (leftIsValid && rightIsValid && leftTime !== rightTime) {
+    return rightTime - leftTime;
+  }
+  if (leftIsValid !== rightIsValid) {
+    return leftIsValid ? -1 : 1;
+  }
+  return left.generatedAt.localeCompare(right.generatedAt);
+}
+
 function statusBadge(status) {
   return `<span class="badge ${escapeHtml(status)}">${escapeHtml(status)}</span>`;
 }
@@ -419,6 +452,7 @@ function buildRunHistory(reports, maxHistoryRuns) {
       historyRuns.push({
         environment: report.environment,
         app,
+        runId: report.runId,
         generatedAt: report.generatedAt || "Unknown",
         cases: caseList,
         summary: summarizeCases(caseList),
@@ -473,22 +507,57 @@ function renderRunHistory(history) {
     return `<p class="muted">No archived test runs yet. History is recorded automatically after each Playwright run.</p>`;
   }
 
-  const rows = history
-    .map(
-      (run) => `
+  const runGroups = new Map();
+  for (const run of history) {
+    const identity = run.runId || run.generatedAt;
+    const key = `${run.environment}\u0000${identity}`;
+    const group = runGroups.get(key) ?? {
+      environment: run.environment,
+      runId: run.runId,
+      generatedAt: run.generatedAt,
+      apps: [],
+    };
+    group.apps.push(run);
+    runGroups.set(key, group);
+  }
+
+  const groupedRuns = [...runGroups.values()].sort(
+    (left, right) =>
+      compareGeneratedAtDescending(left, right) ||
+      left.environment.localeCompare(right.environment)
+  );
+  const rows = groupedRuns
+    .map((group) => {
+      const apps = group.apps
+        .sort((left, right) => left.app.localeCompare(right.app))
+        .map(
+          (run) => `
+          <div class="history-app">
+            <strong>${escapeHtml(run.app)}</strong>
+            <span class="history-counts">${run.summary.passed} / ${run.summary.failed} / ${run.summary.skipped}</span>
+          </div>`
+        )
+        .join("");
+      return `
         <tr>
-          <th>${escapeHtml(run.environment)}</th>
-          <th>${escapeHtml(run.app)}</th>
-          <td>${escapeHtml(run.generatedAt)}</td>
-          <td>${run.summary.passed} / ${run.summary.failed} / ${run.summary.skipped}</td>
-        </tr>`
-    )
+          <th>${escapeHtml(group.environment)}</th>
+          <td>${escapeHtml(formatDateTime(group.generatedAt))}</td>
+          <td>${apps}</td>
+        </tr>`;
+    })
     .join("");
   const latestRuns = new Map();
   for (const run of history) {
     latestRuns.set(`${run.environment}\u0000${run.app}`, run);
   }
-  const comparisons = [...latestRuns.values()].filter((run) => run.previous);
+  const comparisons = [...latestRuns.values()]
+    .filter((run) => run.previous)
+    .sort(
+      (left, right) =>
+        compareGeneratedAtDescending(left, right) ||
+        left.environment.localeCompare(right.environment) ||
+        left.app.localeCompare(right.app)
+    );
   const changes = comparisons
     .flatMap((run) =>
       run.changedCases.map(({ previous, current }) => {
@@ -509,16 +578,16 @@ function renderRunHistory(history) {
     .map(
       (run) =>
         `${escapeHtml(run.environment)} / ${escapeHtml(run.app)}: current ${escapeHtml(
-          run.generatedAt
-        )}, previous ${escapeHtml(run.previous.generatedAt)}`
+          formatDateTime(run.generatedAt)
+        )}, previous ${escapeHtml(formatDateTime(run.previous.generatedAt))}`
     )
     .join("<br>");
 
   return `
-    <p class="muted">Run history is grouped by environment and app. The scenario comparison below only compares the latest run with its immediately previous run for each environment/app.</p>
+    <p class="muted">Run history is grouped by test run, with apps from the same multi-app run shown together. Times are displayed in UTC. The scenario comparison below only compares the latest run with its immediately previous run for each environment/app.</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Environment</th><th>App</th><th>Run</th><th>Passed / Failed / Skipped</th></tr></thead>
+        <thead><tr><th>Environment</th><th>Run (UTC)</th><th>Apps (Passed / Failed / Skipped)</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -548,7 +617,9 @@ function renderEnvironmentTable(environments) {
           <th>${escapeHtml(environment.name)}</th>
           <td>${environment.appVersions.map(escapeHtml).join(", ")}</td>
           <td>${environment.runStatuses.map(escapeHtml).join(", ")}</td>
-          <td>${environment.generatedAt.map(escapeHtml).join("<br>")}</td>
+          <td>${environment.generatedAt
+            .map((timestamp) => escapeHtml(formatDateTime(timestamp)))
+            .join("<br>")}</td>
         </tr>`
     )
     .join("");
@@ -743,6 +814,9 @@ export function renderReport(environments, history = []) {
     .badge { display: inline-block; border-radius: 999px; padding: 3px 8px; font-size: .82rem; font-weight: 650; text-transform: capitalize; background: #edf1f7; }
     .badge.passed { background: #e6f5ed; } .badge.failed { background: #fdebea; } .badge.skipped { background: #fff3d6; } .badge.flaky { background: #fff3d6; color: #8a5a00; }
     .browser-project { margin: 0 4px 4px 0; white-space: nowrap; }
+    .history-app { display: flex; justify-content: space-between; gap: 16px; }
+    .history-app + .history-app { margin-top: 5px; padding-top: 5px; border-top: 1px solid #e1e7f0; }
+    .history-counts { white-space: nowrap; font-variant-numeric: tabular-nums; }
     .notice { margin-top: 16px; border-left: 4px solid #5273b8; padding: 12px 14px; background: #eef3ff; border-radius: 4px; }
     details { margin-top: 24px; } summary { cursor: pointer; font-weight: 650; }
     @page { size: A4 landscape; margin: 12mm; }
@@ -759,7 +833,7 @@ export function renderReport(environments, history = []) {
 <body>
 <main>
   <h1>Test Execution Report</h1>
-  <p class="subtle">Generated ${escapeHtml(generatedAt)} · Results are grouped by environment, app, and scenario.</p>
+  <p class="subtle">Generated ${escapeHtml(formatDateTime(generatedAt))} · Results are grouped by environment, app, and scenario.</p>
 
   <section class="panel">
     <h2>1. Executive Summary</h2>
