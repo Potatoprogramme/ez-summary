@@ -9,6 +9,44 @@ const DEFAULT_INPUT_DIRECTORY = "test-results";
 const DEFAULT_OUTPUT_FILE = "test-results/summary.html";
 const DEFAULT_HISTORY_DIRECTORY = "ez-summary-history";
 const DEFAULT_MAX_HISTORY_RUNS = 3;
+const DEFAULT_TIME_ZONE = "UTC";
+const dateTimeFormatters = new Map();
+
+function getDateTimeFormatter(timeZone) {
+  let formatter = dateTimeFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+      timeZone,
+    });
+    dateTimeFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
+export function validateTimeZone(timeZone) {
+  if (typeof timeZone !== "string" || !timeZone.trim()) {
+    throw new TypeError("timeZone must be a non-empty IANA time-zone name.");
+  }
+
+  try {
+    getDateTimeFormatter(timeZone);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new RangeError(
+        `Invalid timeZone "${timeZone}". Use a valid IANA time-zone name, such as "UTC" or "Asia/Manila".`,
+        { cause: error }
+      );
+    }
+    throw error;
+  }
+}
 
 function escapeHtml(value) {
   return String(value)
@@ -267,22 +305,11 @@ function percentage(value) {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-const reportDateTimeFormatter = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: true,
-  timeZone: "UTC",
-});
-
-function formatDateTime(value) {
+function formatDateTime(value, timeZone) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? value || "Unknown"
-    : `${reportDateTimeFormatter.format(date)} UTC`;
+    : `${getDateTimeFormatter(timeZone).format(date)} ${timeZone}`;
 }
 
 function compareGeneratedAtDescending(left, right) {
@@ -530,7 +557,7 @@ function buildRunHistory(reports, maxHistoryRuns) {
   }));
 }
 
-function renderRunHistory(history) {
+function renderRunHistory(history, timeZone) {
   if (history.length === 0) {
     return `<p class="muted">No archived test runs yet. History is recorded automatically after each Playwright run.</p>`;
   }
@@ -571,7 +598,7 @@ function renderRunHistory(history) {
       return `
         <tr>
           <th>${escapeHtml(group.environment)}</th>
-          <td>${escapeHtml(formatDateTime(group.generatedAt))}</td>
+          <td>${escapeHtml(formatDateTime(group.generatedAt, timeZone))}</td>
           <td>${apps}</td>
         </tr>`;
     })
@@ -608,16 +635,18 @@ function renderRunHistory(history) {
     .map(
       (run) =>
         `${escapeHtml(run.environment)} / ${escapeHtml(run.app)}: current ${escapeHtml(
-          formatDateTime(run.generatedAt)
-        )}, previous ${escapeHtml(formatDateTime(run.previous.generatedAt))}`
+          formatDateTime(run.generatedAt, timeZone)
+        )}, previous ${escapeHtml(
+          formatDateTime(run.previous.generatedAt, timeZone)
+        )}`
     )
     .join("<br>");
 
   return `
-    <p class="muted">Run history is grouped by test run, with apps from the same multi-app run shown together. Times are displayed in UTC. The scenario comparison below only compares the latest run with its immediately previous run for each environment/app.</p>
+    <p class="muted">Run history is grouped by test run, with apps from the same multi-app run shown together. Times are displayed in ${escapeHtml(timeZone)}. The scenario comparison below only compares the latest run with its immediately previous run for each environment/app.</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Environment</th><th>Run (UTC)</th><th>Apps (Passed / Failed / Skipped)</th></tr></thead>
+        <thead><tr><th>Environment</th><th>Run (${escapeHtml(timeZone)})</th><th>Apps (Passed / Failed / Skipped)</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -639,7 +668,7 @@ function renderHistoryOutcome(testCase) {
   }`;
 }
 
-function renderEnvironmentTable(environments) {
+function renderEnvironmentTable(environments, timeZone) {
   const rows = environments
     .map(
       (environment) => `
@@ -648,7 +677,9 @@ function renderEnvironmentTable(environments) {
           <td>${environment.appVersions.map(escapeHtml).join(", ")}</td>
           <td>${environment.runStatuses.map(escapeHtml).join(", ")}</td>
           <td>${environment.generatedAt
-            .map((timestamp) => escapeHtml(formatDateTime(timestamp)))
+            .map((timestamp) =>
+              escapeHtml(formatDateTime(timestamp, timeZone))
+            )
             .join("<br>")}</td>
         </tr>`
     )
@@ -817,7 +848,12 @@ function renderFailedCases(environments) {
     </div>`;
 }
 
-export function renderReport(environments, history = []) {
+export function renderReport(
+  environments,
+  history = [],
+  timeZone = DEFAULT_TIME_ZONE
+) {
+  validateTimeZone(timeZone);
   const generatedAt = new Date().toISOString();
 
   return `<!doctype html>
@@ -863,7 +899,7 @@ export function renderReport(environments, history = []) {
 <body>
 <main>
   <h1>Test Execution Report</h1>
-  <p class="subtle">Generated ${escapeHtml(formatDateTime(generatedAt))} · Results are grouped by environment, app, and scenario.</p>
+  <p class="subtle">Generated ${escapeHtml(formatDateTime(generatedAt, timeZone))} · Results are grouped by environment, app, and scenario.</p>
 
   <section class="panel">
     <h2>1. Executive Summary</h2>
@@ -879,7 +915,7 @@ export function renderReport(environments, history = []) {
 
   <section class="panel" style="margin-top:20px">
     <h2>3. Scope and Environment</h2>
-    ${renderEnvironmentTable(environments)}
+    ${renderEnvironmentTable(environments, timeZone)}
   </section>
 
   <section class="panel" style="margin-top:20px">
@@ -905,7 +941,7 @@ export function renderReport(environments, history = []) {
 
   <section class="panel" style="margin-top:20px">
     <h2>8. Test Run History</h2>
-    ${renderRunHistory(history)}
+    ${renderRunHistory(history, timeZone)}
   </section>
 
   <p class="notice">This version reports only scenarios discovered by Playwright in the supplied runs. Planned-but-unrun cases and N/A classifications require a separate test-case inventory; they are not inferred from skipped or missing tests.</p>
@@ -988,6 +1024,7 @@ function uniqueHistoryReports(reports) {
 async function parseArguments(args) {
   const inputFiles = [];
   let outputFile = DEFAULT_OUTPUT_FILE;
+  let timeZone = DEFAULT_TIME_ZONE;
 
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === "--output") {
@@ -996,6 +1033,16 @@ async function parseArguments(args) {
         throw new Error("The --output option requires a file path.");
       }
       outputFile = next;
+      index += 1;
+    } else if (args[index] === "--time-zone") {
+      const next = args[index + 1];
+      if (!next || next.startsWith("--")) {
+        throw new Error(
+          "The --time-zone option requires an IANA time-zone name."
+        );
+      }
+      timeZone = next;
+      validateTimeZone(timeZone);
       index += 1;
     } else if (args[index].startsWith("--")) {
       throw new Error(`Unknown option: ${args[index]}`);
@@ -1010,6 +1057,7 @@ async function parseArguments(args) {
         ? inputFiles
         : await findDefaultInputs(DEFAULT_INPUT_DIRECTORY),
     outputFile,
+    timeZone,
   };
 }
 
@@ -1019,6 +1067,7 @@ export async function buildReport(
   {
     historyInputFiles = [],
     maxHistoryRuns = DEFAULT_MAX_HISTORY_RUNS,
+    timeZone = DEFAULT_TIME_ZONE,
   } = {}
 ) {
   if (inputFiles.length === 0) {
@@ -1027,6 +1076,7 @@ export async function buildReport(
     );
   }
   validateMaxHistoryRuns(maxHistoryRuns);
+  validateTimeZone(timeZone);
 
   const [reports, historicalReports] = await Promise.all([
     readReports(inputFiles),
@@ -1043,7 +1093,7 @@ export async function buildReport(
     maxHistoryRuns
   );
   const environments = aggregateReports(reports);
-  const html = renderReport(environments, history);
+  const html = renderReport(environments, history, timeZone);
   const absoluteOutputPath = path.resolve(outputFile);
 
   await mkdir(path.dirname(absoluteOutputPath), { recursive: true });
@@ -1068,6 +1118,7 @@ export async function buildLatestReport({
   historyInputFiles = [],
   historyDirectory = DEFAULT_HISTORY_DIRECTORY,
   maxHistoryRuns = DEFAULT_MAX_HISTORY_RUNS,
+  timeZone = DEFAULT_TIME_ZONE,
 } = {}) {
   const defaultInputs = await findDefaultInputs(DEFAULT_INPUT_DIRECTORY);
   const inputFiles = [
@@ -1077,16 +1128,17 @@ export async function buildLatestReport({
   return buildReport(inputFiles, outputFile, {
     historyInputFiles: [...archivedInputs, ...historyInputFiles],
     maxHistoryRuns,
+    timeZone,
   });
 }
 
 export async function runCli(args = process.argv.slice(2)) {
   try {
-    const { inputFiles, outputFile } = await parseArguments(args);
+    const { inputFiles, outputFile, timeZone } = await parseArguments(args);
     const outputPath =
       inputFiles.length > 0
-        ? await buildReport(inputFiles, outputFile)
-        : await buildLatestReport({ outputFile });
+        ? await buildReport(inputFiles, outputFile, { timeZone })
+        : await buildLatestReport({ outputFile, timeZone });
     console.log(
       `Reports written to ${outputPath} and ${getPdfOutputPath(outputPath)}`
     );

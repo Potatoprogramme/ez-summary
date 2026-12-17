@@ -34,6 +34,7 @@ export default defineConfig({
         summaryOutputFile: "test-results/summary.html",
         multiApp: true,
         maxHistoryRuns: 3,
+        timeZone: "Asia/Manila",
         appNames: {
           "customer-portal": "Customer Portal",
           "admin-console": "Admin Console",
@@ -81,6 +82,11 @@ HTML/PDF history and defaults to `3`. A multi-app run counts as one run, with
 each app shown under it. It does not delete older JSON files: all runs remain
 archived and are available for future comparisons.
 
+Set `timeZone` to an IANA time-zone name to control timestamps in the generated
+HTML and PDF reports. For example, use `"Asia/Manila"`,
+`"America/Los_Angeles"`, or `"UTC"`. It defaults to `"UTC"`; invalid time-zone
+names are rejected when the reporter is configured.
+
 For a project where the first-level `tests/` folders are modules rather than
 apps, disable multi-app grouping:
 
@@ -110,8 +116,8 @@ is unset, and `APP_VERSION` provides the application version.
 3. The report groups scenarios by app folder and module. Results for the same
    scenario across browser projects are combined; a failure in any browser
    project makes that scenario fail overall. **Scenario Results** shows each
-   browser project's outcome as a badge, with failed browsers highlighted in red;
-   the failed-case table also identifies which browser(s) failed.
+   browser project's outcome as a badge, with failed browsers highlighted in
+   red; the failed-case table also identifies which browser(s) failed.
 4. It saves a uniquely named copy of the JSON run in `ez-summary-history/`,
    then compares each app's results with its previous run in the same
    environment.
@@ -119,8 +125,9 @@ is unset, and `APP_VERSION` provides the application version.
    `test-results/summary.pdf`. Open either file and scroll to **Test Run
    History** to see archived runs grouped by test run, with apps from the same
    multi-app run shown together. Runs are ordered newest first, and timestamps
-   are displayed in a readable UTC format. Each app's passed/failed/skipped
-   counts and the number of changed scenarios are included.
+   are displayed in a readable format using the configured time zone. Each
+   app's passed/failed/skipped counts and the number of changed scenarios are
+   included.
    **Scenario changes (current run vs previous run)** compares only the latest
    run with its immediately preceding run for each environment/app. It lists
    changed, added, or removed scenarios, including status and flaky-state
@@ -139,10 +146,9 @@ its immediately preceding archived run.
 By default, the history table includes the latest three runs per environment.
 Apps from the same multi-app run share one row. Change `maxHistoryRuns` to show
 a different number; this limits the report, not the archive. There is no
-pagination. The detailed
-scenario table shows the current results, while history lists scenario-level
-details only when an outcome changes. With many apps or frequent changes, the
-HTML and PDF can still be long.
+pagination. The detailed scenario table shows the current results, while
+history lists scenario-level details only when an outcome changes. With many
+apps or frequent changes, the HTML and PDF can still be long.
 
 All JSON run files are retained in `ez-summary-history/` (ignored by Git), even
 when they are outside the displayed history window. Persist that directory as
@@ -159,8 +165,9 @@ import { buildReport, buildLatestReport } from "ez-summary";
 await buildReport(
   ["test-results/report-review.json"],
   "test-results/summary.html",
+  { timeZone: "Asia/Manila" },
 );
-await buildLatestReport();
+await buildLatestReport({ timeZone: "Asia/Manila" });
 ```
 
 The CLI combines discovered `test-results/report-*.json` files, or explicit
@@ -168,10 +175,14 @@ input files:
 
 ```sh
 npx ez-summary
-npx ez-summary test-results/report-review.json --output reports/review.html
+npx ez-summary --time-zone Asia/Manila
+npx ez-summary test-results/report-review.json \
+  --output reports/review.html \
+  --time-zone Asia/Manila
 ```
 
-The output PDF is written beside the HTML file. The API also exports
+`--time-zone` accepts an IANA time-zone name and defaults to `UTC`. The output
+PDF is written beside the HTML file. The API also exports
 `aggregateReports`, `renderReport`, `exportReportPdf`, `runCli`, and
 `PlaywrightJsonReporter`.
 

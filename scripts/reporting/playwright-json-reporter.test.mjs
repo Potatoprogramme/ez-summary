@@ -48,6 +48,7 @@ test("writes normalized test results with environment and module metadata", asyn
     outputFile,
     summaryOutputFile,
     historyDirectory,
+    timeZone: "Asia/Manila",
     appNames: { workroom: "Customer App" },
   });
 
@@ -73,6 +74,8 @@ test("writes normalized test results with environment and module metadata", asyn
     assert.match(summary, /Review/);
     assert.match(summary, /Customer App/);
     assert.match(summary, /Test Run History/);
+    assert.match(summary, /Times are displayed in Asia\/Manila/);
+    assert.match(summary, /Run \(Asia\/Manila\)/);
     assert.match(summary, /0\.13s/);
     const archivedFiles = await readdir(historyDirectory);
     assert.equal(archivedFiles.length, 1);
@@ -127,6 +130,13 @@ test("an explicit TEST_ENV overrides the inferred URL label", () => {
       process.env.BASE_URL = previousBaseUrl;
     }
   }
+});
+
+test("rejects an invalid configured time zone", () => {
+  assert.throws(
+    () => new PlaywrightJsonReporter({ timeZone: "Mars/Olympus" }),
+    /Invalid timeZone "Mars\/Olympus"/
+  );
 });
 
 test("groups all results under the package root when multi-app mode is disabled", async () => {

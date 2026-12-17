@@ -1,7 +1,11 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { buildLatestReport, inferAppName } from "./build-report.mjs";
+import {
+  buildLatestReport,
+  inferAppName,
+  validateTimeZone,
+} from "./build-report.mjs";
 
 const ENVIRONMENT_LABELS = [
   ["review", "Review"],
@@ -154,6 +158,8 @@ export default class PlaywrightJsonReporter {
     if (!Number.isInteger(this.maxHistoryRuns) || this.maxHistoryRuns < 0) {
       throw new TypeError("maxHistoryRuns must be a non-negative integer.");
     }
+    this.timeZone = options.timeZone ?? "UTC";
+    validateTimeZone(this.timeZone);
     this.rootDir = process.cwd();
     this.suite = undefined;
   }
@@ -258,6 +264,7 @@ export default class PlaywrightJsonReporter {
         additionalInputFiles: [this.outputFile],
         historyDirectory,
         maxHistoryRuns: this.maxHistoryRuns,
+        timeZone: this.timeZone,
       });
     } catch (error) {
       console.error(`Could not write Playwright report: ${error.message}`);

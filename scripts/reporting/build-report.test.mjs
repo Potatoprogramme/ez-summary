@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   aggregateReports,
   buildReport,
@@ -108,6 +110,19 @@ test("compares environment results and escapes report content", () => {
   assert.doesNotMatch(scenarioResults, /Remarks/);
   assert.match(html, /&lt;script&gt;failure&lt;\/script&gt;/);
   assert.doesNotMatch(html, /Priority/);
+});
+
+test("formats report dates in the configured time zone", () => {
+  const environments = aggregateReports([
+    makeReport("Review", [makeCase("branches::search", "passed")]),
+  ]);
+  const html = renderReport(environments, [], "Asia/Manila");
+
+  assert.match(html, /Dec 16, 2026, 8:00:00 AM Asia\/Manila/);
+  assert.throws(
+    () => renderReport(environments, [], "Mars/Olympus"),
+    /Invalid timeZone "Mars\/Olympus"/
+  );
 });
 
 test("groups test results by app folder and applies explicit display names", () => {
@@ -409,14 +424,49 @@ test("builds an HTML file from a run-results JSON file", async () => {
       JSON.stringify(makeReport("Review", [makeCase("branches::search", "passed")]))
     );
 
-    await buildReport([inputPath], outputPath);
+    await buildReport([inputPath], outputPath, {
+      timeZone: "Asia/Manila",
+    });
     const html = await readFile(outputPath, "utf8");
     const pdf = await readFile(outputPath.replace(/\.html$/i, ".pdf"));
 
     assert.match(html, /Test Execution Report/);
     assert.match(html, /Workroom \/ Branches/);
     assert.match(html, /100\.0%/);
+    assert.match(html, /Run \(Asia\/Manila\)/);
+    assert.match(html, /Dec 16, 2026, 8:00:00 AM Asia\/Manila/);
     assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("CLI accepts a configured time zone", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "report-cli-timezone-"));
+  const inputPath = path.join(directory, "review.json");
+  const outputPath = path.join(directory, "summary.html");
+
+  try {
+    await writeFile(
+      inputPath,
+      JSON.stringify(makeReport("Review", [makeCase("branches::search", "passed")]))
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL("./build-report.mjs", import.meta.url)),
+        inputPath,
+        "--output",
+        outputPath,
+        "--time-zone",
+        "Asia/Manila",
+      ],
+      { cwd: directory, encoding: "utf8" }
+    );
+
+    assert.equal(result.status, 0, result.stderr);
+    const html = await readFile(outputPath, "utf8");
+    assert.match(html, /Dec 16, 2026, 8:00:00 AM Asia\/Manila/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
