@@ -254,7 +254,7 @@ test("groups apps from the same run and sorts history newest first", async () =>
   }
 });
 
-test("limits displayed history per app while comparing against earlier archives", async () => {
+test("limits history runs per environment across apps while comparing earlier archives", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "report-history-limit-"));
   const historyInputFiles = [];
   const timestamps = [
@@ -263,14 +263,22 @@ test("limits displayed history per app while comparing against earlier archives"
     "2026-12-12T12:00:00.000Z",
     "2026-12-13T12:00:00.000Z",
   ];
-  const file = "tests/portal/auth/login.spec.ts";
   const reports = timestamps.map((generatedAt, index) =>
     makeReport(
       "Review",
       [
-        makeCase("login::valid", index === 2 ? "failed" : "passed", "chromium", {
-          file,
-          module: "Auth",
+        makeCase(
+          "login::valid",
+          index === 2 ? "failed" : "passed",
+          "chromium",
+          {
+            file: "tests/login/auth/login.spec.ts",
+            module: "Auth",
+          }
+        ),
+        makeCase("workroom::branches", "passed", "chromium", {
+          file: "tests/workroom/branches/branches.spec.ts",
+          module: "Branches",
         }),
       ],
       { generatedAt, runId: `run-${index}` }
@@ -294,10 +302,16 @@ test("limits displayed history per app while comparing against earlier archives"
     const html = await readFile(outputPath, "utf8");
     const historyHtml = html.split("<h2>8. Test Run History</h2>")[1].split("</section>")[0];
     const runTable = historyHtml.split("</table>")[0];
+    const runRows = runTable.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1]?.match(/<tr>[\s\S]*?<\/tr>/g);
+    assert.equal(runRows?.length, 2);
     assert.doesNotMatch(runTable, /Dec 10, 2026/);
     assert.doesNotMatch(runTable, /Dec 11, 2026/);
     assert.match(runTable, /Dec 12, 2026, 12:00:00 PM UTC/);
     assert.match(runTable, /Dec 13, 2026, 12:00:00 PM UTC/);
+    for (const row of runRows) {
+      assert.match(row, /Login/);
+      assert.match(row, /Workroom/);
+    }
     assert.ok(
       runTable.indexOf("Dec 13, 2026") < runTable.indexOf("Dec 12, 2026"),
       "history should be displayed newest first"

@@ -76,9 +76,10 @@ is enabled.
 
 Set `historyDirectory` in the reporter options to change the archive location;
 keep it outside the configured Playwright `outputDir`.
-`maxHistoryRuns` controls how many recent runs per environment/app appear in
-the HTML/PDF history and defaults to `3`. It does not delete older JSON files:
-all runs remain archived and are available for future comparisons.
+`maxHistoryRuns` controls how many recent runs per environment appear in the
+HTML/PDF history and defaults to `3`. A multi-app run counts as one run, with
+each app shown under it. It does not delete older JSON files: all runs remain
+archived and are available for future comparisons.
 
 For a project where the first-level `tests/` folders are modules rather than
 apps, disable multi-app grouping:
@@ -135,9 +136,10 @@ label each run. Run tests for different environments and their JSON files will
 be included in the comparison summary. Each app/environment is compared with
 its immediately preceding archived run.
 
-By default, the history table includes the latest three runs per
-environment/app. Change `maxHistoryRuns` to show a different number; this
-limits the report, not the archive. There is no pagination. The detailed
+By default, the history table includes the latest three runs per environment.
+Apps from the same multi-app run share one row. Change `maxHistoryRuns` to show
+a different number; this limits the report, not the archive. There is no
+pagination. The detailed
 scenario table shows the current results, while history lists scenario-level
 details only when an outcome changes. With many apps or frequent changes, the
 HTML and PDF can still be long.

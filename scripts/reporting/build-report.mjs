@@ -300,6 +300,10 @@ function compareGeneratedAtDescending(left, right) {
   return left.generatedAt.localeCompare(right.generatedAt);
 }
 
+function getHistoryRunKey(run) {
+  return `${run.environment}\u0000${run.runId || run.generatedAt}`;
+}
+
 function statusBadge(status) {
   return `<span class="badge ${escapeHtml(status)}">${escapeHtml(status)}</span>`;
 }
@@ -461,10 +465,10 @@ function buildRunHistory(reports, maxHistoryRuns) {
     }
   }
 
-  return [...runs.values()]
+  const history = [...runs.values()]
     .flatMap((historyRuns) => {
       historyRuns.sort((a, b) => a.generatedAt.localeCompare(b.generatedAt));
-      const comparisons = historyRuns.map((current, index) => {
+      return historyRuns.map((current, index) => {
         const previous = historyRuns[index - 1];
         const previousCases = new Map(
           (previous?.cases ?? []).map((testCase) => [
@@ -490,9 +494,6 @@ function buildRunHistory(reports, maxHistoryRuns) {
           );
         return { ...current, previous, changedCases };
       });
-      return maxHistoryRuns === 0
-        ? []
-        : comparisons.slice(-maxHistoryRuns);
     })
     .sort(
       (a, b) =>
@@ -500,6 +501,33 @@ function buildRunHistory(reports, maxHistoryRuns) {
         a.app.localeCompare(b.app) ||
         a.generatedAt.localeCompare(b.generatedAt)
     );
+
+  if (maxHistoryRuns === 0) {
+    return [];
+  }
+
+  const environmentRuns = new Map();
+  for (const run of history) {
+    const groups = environmentRuns.get(run.environment) ?? new Map();
+    groups.set(getHistoryRunKey(run), run);
+    environmentRuns.set(run.environment, groups);
+  }
+
+  const displayedRunKeys = new Set();
+  for (const groups of environmentRuns.values()) {
+    const latestRuns = [...groups.entries()]
+      .map(([key, run]) => ({ key, ...run }))
+      .sort(compareGeneratedAtDescending)
+      .slice(0, maxHistoryRuns);
+    for (const run of latestRuns) {
+      displayedRunKeys.add(run.key);
+    }
+  }
+
+  return history.map((run) => ({
+    ...run,
+    displayInHistory: displayedRunKeys.has(getHistoryRunKey(run)),
+  }));
 }
 
 function renderRunHistory(history) {
@@ -509,8 +537,10 @@ function renderRunHistory(history) {
 
   const runGroups = new Map();
   for (const run of history) {
-    const identity = run.runId || run.generatedAt;
-    const key = `${run.environment}\u0000${identity}`;
+    if (run.displayInHistory === false) {
+      continue;
+    }
+    const key = getHistoryRunKey(run);
     const group = runGroups.get(key) ?? {
       environment: run.environment,
       runId: run.runId,
